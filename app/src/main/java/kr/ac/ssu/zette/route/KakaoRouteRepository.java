@@ -119,14 +119,47 @@ public class KakaoRouteRepository {
                 });
     }
 
+    /** 출발·도착 시각 계산에 더하는 여유시간 (10분) */
+    public static final long BUFFER_MILLIS = 10 * 60 * 1000L;
+
     /**
      * 이동수단에 따라 알맞은 API 호출. 팀원은 이것만 쓰면 됩니다.
-     * @param mode "WALK" 또는 "TRANSIT"
+     * 출발 시각과 도착 시각 중 하나만 넣고 나머지는 null로 주면,
+     * null로 준 시각을 (소요시간 + 여유시간 10분)으로 계산해서 RouteResult에 담아 준다.
+     *   - 출발 시각을 넣으면: arrivalTimeMillis = 출발 + 소요시간 + 10분
+     *   - 도착 시각을 넣으면: departureTimeMillis = 도착 − 소요시간 − 10분
+     * 소요시간은 result.totalTimeSec (카카오 소요시간, 여유시간 미포함).
+     * 둘 다 null이거나 둘 다 값이 있으면 API를 호출하지 않고 onError.
+     *
+     * @param mode            "WALK" 또는 "TRANSIT"
+     * @param departureMillis 출발 시각 (epoch 밀리초) 또는 null
+     * @param arrivalMillis   도착 시각 (epoch 밀리초) 또는 null
      */
     public void getRoute(String mode, double startLng, double startLat,
-                         double endLng, double endLat, RouteCallback cb) {
-        if ("WALK".equals(mode)) getWalkRoute(startLng, startLat, endLng, endLat, cb);
-        else getTransitRoute(startLng, startLat, endLng, endLat, cb);
+                         double endLng, double endLat,
+                         Long departureMillis, Long arrivalMillis, RouteCallback cb) {
+        if ((departureMillis == null) == (arrivalMillis == null)) {
+            cb.onError("출발 시각과 도착 시각 중 하나만 입력하세요 (나머지는 null)");
+            return;
+        }
+        RouteCallback withTimes = new RouteCallback() {
+            @Override
+            public void onSuccess(RouteResult r) {
+                long travelAndBuffer = r.totalTimeSec * 1000L + BUFFER_MILLIS;
+                if (departureMillis != null) {
+                    r.departureTimeMillis = departureMillis;
+                    r.arrivalTimeMillis = departureMillis + travelAndBuffer;
+                } else {
+                    r.arrivalTimeMillis = arrivalMillis;
+                    r.departureTimeMillis = arrivalMillis - travelAndBuffer;
+                }
+                cb.onSuccess(r);
+            }
+            @Override
+            public void onError(String message) { cb.onError(message); }
+        };
+        if ("WALK".equals(mode)) getWalkRoute(startLng, startLat, endLng, endLat, withTimes);
+        else getTransitRoute(startLng, startLat, endLng, endLat, withTimes);
     }
 
     /** 카카오가 보내준 실제 오류 메시지 (예: {"message":"sx is required"}) */

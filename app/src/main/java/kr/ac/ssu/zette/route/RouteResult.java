@@ -23,6 +23,11 @@ public class RouteResult {
     public final List<String> guidances;       // 화면 표시용 안내 문구
     public final String landingUrl;            // 카카오맵에서 열기
 
+    // getRoute(..., departureMillis, arrivalMillis, ...)가 채워 주는 값 (epoch 밀리초)
+    // 입력한 시각은 그대로, null로 준 시각은 소요시간 + 여유시간 10분으로 계산된 값
+    public Long departureTimeMillis;           // 출발 시각
+    public Long arrivalTimeMillis;             // 도착 시각
+
     public RouteResult(String mode, int totalTimeSec, int distanceM, int transfers, int fare,
                        String firstVehicleType, String firstBoardStopName, List<String> firstLineNames,
                        double firstBoardLng, double firstBoardLat, int walkToFirstStopSec,
