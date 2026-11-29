@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 서울시 버스 API(ws.bus.go.kr)는 http만 지원해서, 이 주소에 한해서만 http 통신을 허용한다. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">ws.bus.go.kr</domain>
+    </domain-config>
+</network-security-config>

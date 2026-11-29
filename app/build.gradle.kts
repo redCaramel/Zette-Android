@@ -24,6 +24,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "KAKAO_REST_KEY", "\"${localProps.getProperty("KAKAO_REST_KEY")}\"")
+        buildConfigField("String", "SEOUL_BUS_KEY", "\"${localProps.getProperty("SEOUL_BUS_KEY")}\"")
     }
 
     buildTypes {
