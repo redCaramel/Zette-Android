@@ -8,6 +8,13 @@ val localProps = Properties().apply {
     load(rootProject.file("local.properties").inputStream())
 }
 
+// 앱 키는 local.properties 에서 읽는다 (없으면 빈 값)
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val kakaoNativeAppKey: String = localProperties.getProperty("KAKAO_NATIVE_APP_KEY", "")
+
 android {
     namespace = "kr.ac.ssu.zette"
     compileSdk {
@@ -25,6 +32,16 @@ android {
 
         buildConfigField("String", "KAKAO_REST_KEY", "\"${localProps.getProperty("KAKAO_REST_KEY")}\"")
         buildConfigField("String", "SEOUL_BUS_KEY", "\"${localProps.getProperty("SEOUL_BUS_KEY")}\"")
+
+        buildConfigField("String", "KAKAO_NATIVE_APP_KEY", "\"$kakaoNativeAppKey\"")
+        manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey
+
+        // Room DB 구조를 app/schemas 에 남긴다 (Migration 작성·검증용, 커밋할 것)
+        javaCompileOptions {
+            annotationProcessorOptions {
+                arguments += mapOf("room.schemaLocation" to "$projectDir/schemas")
+            }
+        }
     }
 
     buildTypes {
@@ -52,6 +69,7 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.espresso.core)
     androidTestImplementation(libs.ext.junit)
+    androidTestImplementation(libs.androidx.arch.core.testing)
 
     // LifeCycle
     implementation(libs.androidx.lifecycle.viewmodel)

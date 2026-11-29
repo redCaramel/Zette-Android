@@ -8,6 +8,7 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -19,9 +20,11 @@
         </intent>
 
         <package android:name="com.kakao.talk" />
+        <package android:name="net.daum.android.map" />
     </queries>
 
     <application
+        android:name=".ZetteApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -32,15 +35,105 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Zette" >
         <activity
-            android:name=".ui.MainActivity"
+            android:name=".ui.activity.MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize" >
 
         </activity>
 
         <activity
-            android:name=".ui.SplashActivity"
+            android:name=".ui.activity.NewRoutineActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.activity.NewScheduleActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.activity.EditRoutineActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.activity.EditScheduleActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ui.activity.PermissionStatusActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.activity.ScheduleDetailActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.activity.RealtimeArrivalActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.activity.ShareLinkActivity"
             android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="kakaolink"
+                    android:scheme="kakao${KAKAO_NATIVE_APP_KEY}" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="zette-app.github.io" />
+                <data android:path="/schedule" />
+                <data android:path="/routine" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ui.activity.ReceivedScheduleActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.activity.ReceivedRoutineActivity"
+            android:exported="false" />
+
+        <receiver
+            android:name=".widget.ZetteWidget"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/zette_widget_info" />
+        </receiver>
+
+        <activity
+            android:name=".ui.activity.OnboardingActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.activity.OnboardingPermissionActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.activity.ThemeSettingActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".ui.activity.SplashActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Zette.Splash"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

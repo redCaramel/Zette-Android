@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 제때 디자인 토큰: 색상 (다크 모드 — 같은 이름, 다른 값). Figma "Color" 변수와 이름을 맞춤 (green/brand → green_brand). -->
 <resources>
 
     <!-- green -->
@@ -48,6 +47,11 @@
     <color name="static_white">#FFFFFF</color>
     <color name="static_accent">#00754A</color>
     <color name="static_mint">#D4E9E2</color>
+    <color name="static_green_deep">#1E3932</color>
+    <color name="static_green_light">#3DBF8E</color>
+
+    <!-- logo -->
+    <color name="logo_wordmark">#FFFFFF</color>
 
     <!-- transit -->
     <color name="transit_bus">#7AA7F5</color>
