@@ -75,6 +75,10 @@ public final class ScheduleRepository {
         dataChangedListeners.add(listener);
     }
 
+    public void removeOnDataChangedListener(@NonNull Runnable listener) {
+        dataChangedListeners.remove(listener);
+    }
+
     // ===== 읽기 =====
 
     // 그날 전체, 시간순 (위젯 등 화면 밖 동기 조회)

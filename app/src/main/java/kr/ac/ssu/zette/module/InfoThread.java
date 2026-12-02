@@ -1,8 +1,6 @@
 package kr.ac.ssu.zette.module;
 
-import android.Manifest;
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.location.Location;
 import android.os.Bundle;
 import android.os.ResultReceiver;
@@ -12,16 +10,16 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import kr.ac.ssu.zette.dto.ScheduleKey;
+
 /** Activity가 지정한 일정의 출발 카드 데이터를 조회하고 요청자에게 반환한다. */
 public final class InfoThread implements Runnable {
     public static final int SUCCESS = 0;
     public static final int INVALID_EVENT_ID = 1;
-    public static final int CALENDAR_PERMISSION_REQUIRED = 2;
     public static final int EVENT_UNAVAILABLE = 3;
     public static final int LOCATION_UNAVAILABLE = 4;
     public static final int ROUTE_UNAVAILABLE = 5;
     public static final int ROUTE_TIMEOUT = 6;
-    public static final int CALENDAR_UNAVAILABLE = 7;
 
     public static final String EVENT_ID = MyService.EXTRA_EVENT_ID;
     public static final String EVENT_TITLE = "eventTitle";
@@ -69,7 +67,7 @@ public final class InfoThread implements Runnable {
         Bundle toBundle() {
             Bundle data = new Bundle();
             data.putString(INFO_SOURCE, source);
-            data.putString(EVENT_ID, plan == null ? null : Long.toString(plan.eventId));
+            data.putString(EVENT_ID, plan == null ? null : plan.eventId);
             EventItinerary itinerary = plan == null ? null : plan.itinerary;
             boolean notified = "notified".equals(source);
             EventItinerary.Ride next = notified && itinerary != null ? itinerary.nextRide(now) : null;
@@ -174,30 +172,20 @@ public final class InfoThread implements Runnable {
 
     @Override
     public void run() {
-        long id;
+        String id;
         try {
-            id = Long.parseLong(eventId == null ? "" : eventId.trim());
-            if (id <= 0) throw new NumberFormatException();
-        } catch (NumberFormatException e) {
+            id = ScheduleKey.decode(eventId == null ? "" : eventId.trim()).encode();
+        } catch (RuntimeException e) {
             sendError(receiver, INVALID_EVENT_ID, eventId);
-            return;
-        }
-
-        if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR)
-                != PackageManager.PERMISSION_GRANTED) {
-            sendError(receiver, CALENDAR_PERMISSION_REQUIRED, eventId);
             return;
         }
 
         CheckerThread.Event event;
         try {
             event = CheckerThread.readEvent(context, System.currentTimeMillis(), id);
-        } catch (SecurityException e) {
-            sendError(receiver, CALENDAR_PERMISSION_REQUIRED, eventId);
-            return;
         } catch (RuntimeException e) {
             Log.w(TAG, "일정 조회 실패", e);
-            sendError(receiver, CALENDAR_UNAVAILABLE, eventId);
+            sendError(receiver, EVENT_UNAVAILABLE, eventId);
             return;
         }
         if (event == null) {
@@ -230,7 +218,7 @@ public final class InfoThread implements Runnable {
         try {
             Location origin = gps.location;
             CheckerThread.RouteResult route = routes.find(origin.getLongitude(), origin.getLatitude(),
-                    event.destination, now, event.start)
+                    event.destLng, event.destLat, now, event.start)
                     .get(CheckerThread.ROUTE_TIMEOUT, TimeUnit.MILLISECONDS);
             resolvedAt = System.currentTimeMillis();
             plan = CheckerThread.selectPlan(event, route, resolvedAt);
@@ -262,7 +250,7 @@ public final class InfoThread implements Runnable {
 
     static Bundle toBundle(CheckerThread.Event event, CheckerThread.Plan plan, long now) {
         Bundle result = new Bundle();
-        result.putString(EVENT_ID, Long.toString(event.id));
+        result.putString(EVENT_ID, event.id);
         result.putString(EVENT_TITLE, event.title);
         result.putString(DESTINATION, event.destination);
         result.putLong(APPOINTMENT_AT_MILLIS, event.start);

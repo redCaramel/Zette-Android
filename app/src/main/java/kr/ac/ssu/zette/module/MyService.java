@@ -8,13 +8,11 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.database.ContentObserver;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.ResultReceiver;
-import android.provider.CalendarContract;
 import android.util.Log;
 
 import java.util.concurrent.ExecutorService;
@@ -24,6 +22,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import kr.ac.ssu.zette.BuildConfig;
+import kr.ac.ssu.zette.data.local.ZetteData;
 
 public class MyService extends Service {
     public static final String ACTION_REQUEST_INFO = "kr.ac.ssu.zette.action.REQUEST_INFO";
@@ -46,7 +45,11 @@ public class MyService extends Service {
     // 확인 요청과 완료 상태는 메인 스레드에서 관리한다.
     private final Handler checkerHandler = new Handler(Looper.getMainLooper());
     private final Runnable checkRequest = this::requestCheck;
-    private ContentObserver calendarObserver;
+    // 일정 저장·삭제는 작업 스레드에서 알려오므로 메인으로 넘긴다
+    private final Runnable scheduleChanged = () -> checkerHandler.post(() -> {
+        checker.refreshCallers();
+        requestCheck();
+    });
     private boolean checkerStarted;
     private boolean checkRunning;
     private boolean checkRequested;
@@ -67,6 +70,7 @@ public class MyService extends Service {
             realtime = new RealtimeTransitApi(busKey, subwayKey, realtimeWorker);
         }
         checker = new CheckerThread(getApplicationContext(), gpsReader, createRouteSource(), realtime);
+        ZetteData.get(this).schedules.addOnDataChangedListener(scheduleChanged);
     }
 
     @Override
@@ -127,7 +131,6 @@ public class MyService extends Service {
             checkRequested = true;
             return;
         }
-        observeCalendar();
         checkRunning = true;
         checkerHandler.removeCallbacks(checkRequest);
         checkerHandler.postDelayed(checkRequest, CHECK_INTERVAL_MILLIS);
@@ -148,26 +151,6 @@ public class MyService extends Service {
         }
     }
 
-    private void observeCalendar() {
-        if (calendarObserver != null || checkSelfPermission(Manifest.permission.READ_CALENDAR)
-                != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-        ContentObserver observer = new ContentObserver(checkerHandler) {
-            @Override
-            public void onChange(boolean selfChange) {
-                checker.refreshCallers();
-                requestCheck();
-            }
-        };
-        try {
-            getContentResolver().registerContentObserver(CalendarContract.CONTENT_URI, true, observer);
-            calendarObserver = observer;
-        } catch (SecurityException e) {
-            Log.w(TAG, "캘린더 변경 감시를 등록할 수 없습니다.", e);
-        }
-    }
-
     protected CheckerThread.RouteSource createRouteSource() {
         return new KakaoTransitRouteSource();
     }
@@ -176,10 +159,7 @@ public class MyService extends Service {
     public void onDestroy() {
         checkerStarted = false;
         checkerHandler.removeCallbacks(checkRequest);
-        if (calendarObserver != null) {
-            getContentResolver().unregisterContentObserver(calendarObserver);
-            calendarObserver = null;
-        }
+        ZetteData.get(this).schedules.removeOnDataChangedListener(scheduleChanged);
         // 진행 중인 위치 조회를 인터럽트하면 GpsReader가 위치 요청을 정리한다.
         checker.close();
         worker.shutdownNow();

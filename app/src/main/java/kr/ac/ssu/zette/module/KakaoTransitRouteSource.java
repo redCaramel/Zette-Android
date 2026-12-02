@@ -3,10 +3,7 @@ package kr.ac.ssu.zette.module;
 import kr.ac.ssu.zette.route.KakaoRouteRepository;
 import kr.ac.ssu.zette.route.RouteCallback;
 import kr.ac.ssu.zette.route.RouteResult;
-import kr.ac.ssu.zette.route.model.PlaceSearchResponse;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 final class KakaoTransitRouteSource extends TransitRouteSource {
@@ -23,34 +20,6 @@ final class KakaoTransitRouteSource extends TransitRouteSource {
     @Override
     protected boolean supportsDepartureTime() {
         return false;
-    }
-
-    @Override
-    protected CompletableFuture<List<Place>> searchPlace(
-            String keyword, double originLng, double originLat) {
-        CompletableFuture<List<Place>> places = new CompletableFuture<>();
-        repository.searchPlace(keyword, originLng, originLat, new KakaoRouteRepository.PlaceCallback() {
-            @Override
-            public void onSuccess(PlaceSearchResponse response) {
-                List<Place> candidates = new ArrayList<>();
-                try {
-                    if (response.documents != null) {
-                        for (PlaceSearchResponse.Document document : response.documents) {
-                            candidates.add(new Place(document.lng(), document.lat()));
-                        }
-                    }
-                    places.complete(candidates);
-                } catch (RuntimeException error) {
-                    places.completeExceptionally(error);
-                }
-            }
-
-            @Override
-            public void onError(String message) {
-                places.completeExceptionally(new IllegalStateException(message));
-            }
-        });
-        return places;
     }
 
     @Override

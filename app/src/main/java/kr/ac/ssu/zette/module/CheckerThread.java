@@ -1,16 +1,12 @@
 package kr.ac.ssu.zette.module;
 
-import android.Manifest;
-import android.content.ContentUris;
 import android.content.Context;
-import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.location.Location;
-import android.net.Uri;
-import android.provider.CalendarContract.Events;
-import android.provider.CalendarContract.Instances;
 import android.util.Log;
 
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -22,25 +18,23 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import kr.ac.ssu.zette.data.local.ScheduleRepository;
+import kr.ac.ssu.zette.data.local.ZetteData;
+import kr.ac.ssu.zette.dto.Schedule;
+import kr.ac.ssu.zette.dto.ScheduleStatus;
+
 /** 다음 방문 일정의 출발 시각을 계산한다. */
 public final class CheckerThread implements Runnable, AutoCloseable {
     private static final String TAG = "CheckerThread";
-    private static final long CALENDAR_LOOKAHEAD = TimeUnit.DAYS.toMillis(7);
+    private static final int LOOKAHEAD_DAYS = 7;
     static final long GPS_TIMEOUT = 10_000L;
     static final long ROUTE_TIMEOUT = 15_000L;
     private static final long CALLER_WINDOW = TimeUnit.HOURS.toMillis(1);
-    private static final String[] COLUMNS = {
-            Instances.EVENT_ID, Events.TITLE, Events.EVENT_LOCATION, Instances.BEGIN,
-            Events.RRULE, Events.RDATE, Instances.VISIBLE, Events.ALL_DAY
-    };
-
-    /**
-     * destination은 캘린더 장소 문자열이다. 구현체에서 장소를 좌표로 찾은 뒤
-     * 대중교통 경로를 조회한다. 콜백은 CheckerThread의 작업 실행기에 넣지 않는다.
-     */
+    /** 일정 장소 좌표로 대중교통 경로를 조회한다. 콜백은 CheckerThread의 작업 실행기에 넣지 않는다. */
     public interface RouteSource {
         CompletableFuture<RouteResult> find(double originLng, double originLat,
-                String destination, long earliestDepartureMillis, long arriveByMillis);
+                double destinationLng, double destinationLat,
+                long earliestDepartureMillis, long arriveByMillis);
     }
 
     public static final class Trip {
@@ -109,7 +103,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     }
 
     public static final class Plan {
-        public final long eventId;
+        public final String eventId;
         public final String title;
         public final long appointmentMillis;
         public final long departAtMillis;
@@ -118,18 +112,18 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         public final List<kr.ac.ssu.zette.route.RouteResult> alternatives;
         final EventItinerary itinerary;
 
-        Plan(long eventId, String title, long appointmentMillis,
+        Plan(String eventId, String title, long appointmentMillis,
                 long departAtMillis, boolean estimated, InfoThread.TransitDetails transit) {
             this(eventId, title, appointmentMillis, departAtMillis, estimated, transit, Collections.emptyList());
         }
 
-        Plan(long eventId, String title, long appointmentMillis, long departAtMillis,
+        Plan(String eventId, String title, long appointmentMillis, long departAtMillis,
                 boolean estimated, InfoThread.TransitDetails transit,
                 List<kr.ac.ssu.zette.route.RouteResult> alternatives) {
             this(eventId, title, appointmentMillis, departAtMillis, estimated, transit, alternatives, null);
         }
 
-        Plan(long eventId, String title, long appointmentMillis, long departAtMillis,
+        Plan(String eventId, String title, long appointmentMillis, long departAtMillis,
                 boolean estimated, InfoThread.TransitDetails transit,
                 List<kr.ac.ssu.zette.route.RouteResult> alternatives, EventItinerary itinerary) {
             this.eventId = eventId;
@@ -150,7 +144,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     private final Context context;
     private final GpsReader gpsReader;
     private final RouteSource routes;
-    private final Map<Long, CallerThread> callers = new HashMap<>();
+    private final Map<String, CallerThread> callers = new HashMap<>();
     private final Map<String, NotifiedPlan> notifiedPlans = new ConcurrentHashMap<>();
     private volatile Plan checkerPlan;
     private final RealtimeTransitApi realtime;
@@ -184,17 +178,10 @@ public final class CheckerThread implements Runnable, AutoCloseable {
 
     @Override
     public void run() {
-        if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR)
-                != PackageManager.PERMISSION_GRANTED) {
-            checkerPlan = null;
-            Log.w(TAG, "캘린더 읽기 권한이 없습니다.");
-            return;
-        }
-
         try {
             Event event = readEvent(context, System.currentTimeMillis(), null);
             Plan previousEstimate = checkerPlan;
-            if (event == null || previousEstimate != null && (previousEstimate.eventId != event.id
+            if (event == null || previousEstimate != null && (!previousEstimate.eventId.equals(event.id)
                     || previousEstimate.appointmentMillis != event.start)) checkerPlan = null;
             if (event == null || hasCaller(event.id)
                     || (routes != null && CallerThread.wasNotified(context, event))) {
@@ -216,7 +203,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             long now = System.currentTimeMillis();
             if (now >= event.start) return;
             RouteResult result = routes.find(origin.getLongitude(), origin.getLatitude(),
-                    event.destination, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS);
+                    event.destLng, event.destLat, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS);
             long resolvedAt = System.currentTimeMillis();
             if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {
                 Plan plan = selectCallerPlan(event, result, resolvedAt);
@@ -240,7 +227,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
                 || (result.arrivalTimeMillis != null && result.arrivalTimeMillis >= target - CALLER_WINDOW));
     }
 
-    private synchronized boolean hasCaller(long eventId) {
+    private synchronized boolean hasCaller(String eventId) {
         callers.values().removeIf(caller -> !caller.isAlive());
         return closed || callers.containsKey(eventId);
     }
@@ -333,68 +320,61 @@ public final class CheckerThread implements Runnable, AutoCloseable {
                 : new Plan(event.id, event.title, event.start, latest.departAtMillis, false, latest.transit);
     }
 
-    static Event readEvent(Context context, long now, Long eventId) {
-        return readEvent(context, now, eventId, null, true);
+    // id가 null이면 출발 대상인 다음 일정, 아니면 그 키의 장소 있는 일정
+    static Event readEvent(Context context, long now, String eventId) {
+        Event event = scan(context, now, eventId);
+        return eventId == null || event == null || event.hasPlace ? event : null;
     }
 
+    // 추적 중인 일정의 최신 상태 (예약 해제돼도 돌려준다, 삭제·지남은 null)
     static Event readTrackedEvent(Context context, long now, Event event) {
-        return readEvent(context, now, event.id, event.recurring ? event.start : null, false);
+        return scan(context, now, event.id);
     }
 
-    private static Event readEvent(Context context, long now, Long eventId, Long occurrenceStart,
-            boolean requirePlace) {
-        long end = now + CALENDAR_LOOKAHEAD;
-        Uri.Builder uri = Instances.CONTENT_URI.buildUpon();
-        ContentUris.appendId(uri, now);
-        ContentUris.appendId(uri, end);
-        String selection = Instances.BEGIN + " >= ? AND " + Instances.BEGIN + " < ?";
-        if (requirePlace) {
-            selection += " AND " + Instances.VISIBLE + " = 1 AND " + Events.ALL_DAY + " = 0"
-                    + " AND " + Events.EVENT_LOCATION + " IS NOT NULL";
-        }
-        String[] bounds = {Long.toString(now), Long.toString(end)};
-        if (eventId != null) {
-            selection += " AND " + Instances.EVENT_ID + " = ?";
-            bounds = new String[]{bounds[0], bounds[1], Long.toString(eventId)};
-        }
-        if (occurrenceStart != null) {
-            selection += " AND " + Instances.BEGIN + " = ?";
-            bounds = new String[]{bounds[0], bounds[1], bounds[2], Long.toString(occurrenceStart)};
-        }
-        try (Cursor rows = context.getContentResolver().query(uri.build(), COLUMNS, selection,
-                bounds,
-                Instances.BEGIN + " ASC, " + Instances.EVENT_ID + " ASC")) {
-            if (rows == null) throw new IllegalStateException("캘린더 조회 결과가 없습니다.");
-
-            while (rows.moveToNext()) {
-                String place = rows.getString(2);
-                String destination = place == null ? "" : place.trim();
-                if (!requirePlace || !destination.isEmpty()) {
-                    boolean recurring = !rows.isNull(4) || !rows.isNull(5);
-                    return new Event(rows.getLong(0), rows.getString(1), destination,
-                            rows.getLong(3), recurring, rows.getInt(6) != 0 && rows.getInt(7) == 0);
-                }
+    private static Event scan(Context context, long now, String eventId) {
+        ScheduleRepository schedules = ZetteData.get(context).schedules;
+        LocalDate today = LocalDate.now();
+        for (int day = 0; day <= LOOKAHEAD_DAYS; day++) {
+            for (Schedule schedule : schedules.getSchedulesOn(today.plusDays(day))) {
+                Event event = Event.of(schedule);
+                if (event == null || event.start < now) continue;
+                if (eventId == null ? event.eligibleForDeparture : eventId.equals(event.id)) return event;
             }
-            return null;
         }
+        return null;
     }
 
     static final class Event {
-        final long id;
+        final String id;
         final String title;
         final String destination;
+        final double destLng;
+        final double destLat;
+        final boolean hasPlace;
         final long start;
-        final boolean recurring;
         final boolean eligibleForDeparture;
 
-        Event(long id, String title, String destination, long start, boolean recurring,
-                boolean eligibleForDeparture) {
+        private Event(String id, String title, String destination, double destLng, double destLat,
+                boolean hasPlace, long start, boolean eligibleForDeparture) {
             this.id = id;
             this.title = title;
             this.destination = destination;
+            this.destLng = destLng;
+            this.destLat = destLat;
+            this.hasPlace = hasPlace;
             this.start = start;
-            this.recurring = recurring;
             this.eligibleForDeparture = eligibleForDeparture;
+        }
+
+        static Event of(Schedule s) {
+            if (s.date == null || s.arrivalTime == null) return null;
+            long start = LocalDateTime.of(s.date, s.arrivalTime)
+                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+            boolean hasPlace = s.place != null;
+            String name = hasPlace && s.place.name != null ? s.place.name.trim() : "";
+            return new Event(s.key().encode(), s.name, name,
+                    hasPlace ? s.place.lng : 0, hasPlace ? s.place.lat : 0, hasPlace, start,
+                    s.activated && s.status != ScheduleStatus.DONE && hasPlace);
         }
     }
 }

@@ -87,13 +87,14 @@ public final class CallerThread extends Thread {
                 long now = System.currentTimeMillis();
                 CheckerThread.Event updated = CheckerThread.readTrackedEvent(context, now, event);
                 if (updated == null) return;
-                if (updated.start != event.start || !Objects.equals(updated.destination, event.destination)) {
+                if (updated.start != event.start || !Objects.equals(updated.destination, event.destination)
+                        || updated.destLng != event.destLng || updated.destLat != event.destLat) {
                     plan = null;
                     publishedPlan = null;
                     noOnTimeRoute = false;
                 }
                 event = updated;
-                if (sent || !event.eligibleForDeparture || event.destination.isEmpty()) {
+                if (sent || !event.eligibleForDeparture) {
                     plan = null;
                     publishedPlan = null;
                     waitForRefresh(Math.min(IDLE_INTERVAL, event.start - now));
@@ -169,7 +170,7 @@ public final class CallerThread extends Thread {
             if (now >= deadline) return;
 
             CheckerThread.RouteResult route = routes.find(origin.getLongitude(),
-                    origin.getLatitude(), event.destination, now, event.start)
+                    origin.getLatitude(), event.destLng, event.destLat, now, event.start)
                     .get(Math.min(CheckerThread.ROUTE_TIMEOUT, deadline - now), TimeUnit.MILLISECONDS);
             now = System.currentTimeMillis();
             CheckerThread.Plan estimate = CheckerThread.selectCallerPlan(event, route, now);
