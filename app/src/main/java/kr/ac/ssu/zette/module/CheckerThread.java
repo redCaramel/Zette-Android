@@ -208,7 +208,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {
                 Plan plan = selectCallerPlan(event, result, resolvedAt);
                 checkerPlan = plan;
-                if (shouldStartCaller(plan, result, resolvedAt)) {
+                if (shouldStartCaller(plan, result, resolvedAt, event.bufferMillis)) {
                     startCaller(event, plan);
                 }
             }
@@ -220,9 +220,9 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         }
     }
 
-    static boolean shouldStartCaller(Plan plan, RouteResult result, long now) {
+    static boolean shouldStartCaller(Plan plan, RouteResult result, long now, long bufferMillis) {
         long target = plan == null ? 0 : plan.appointmentMillis;
-        if (result.primaryRoute != null) target -= RealtimeDeparturePlanner.ARRIVAL_MARGIN;
+        if (result.primaryRoute != null) target -= bufferMillis;
         return plan != null && (plan.departAtMillis - now <= CALLER_WINDOW
                 || (result.arrivalTimeMillis != null && result.arrivalTimeMillis >= target - CALLER_WINDOW));
     }
@@ -294,7 +294,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
 
     static Plan selectCallerPlan(Event event, RouteResult result, long earliest) {
         if (result.primaryRoute == null) return selectPlan(event, result, earliest);
-        long departure = event.start - RealtimeDeparturePlanner.ARRIVAL_MARGIN - result.totalTimeSec * 1000L;
+        long departure = event.start - event.bufferMillis - result.totalTimeSec * 1000L;
         return new Plan(event.id, event.title, event.start, departure, true, result.transit,
                 result.alternatives, EventItinerary.estimate(result.primaryRoute, departure));
     }
@@ -352,10 +352,11 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         final double destLat;
         final boolean hasPlace;
         final long start;
+        final long bufferMillis; // 일정별 도착 여유
         final boolean eligibleForDeparture;
 
         private Event(String id, String title, String destination, double destLng, double destLat,
-                boolean hasPlace, long start, boolean eligibleForDeparture) {
+                boolean hasPlace, long start, long bufferMillis, boolean eligibleForDeparture) {
             this.id = id;
             this.title = title;
             this.destination = destination;
@@ -363,6 +364,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             this.destLat = destLat;
             this.hasPlace = hasPlace;
             this.start = start;
+            this.bufferMillis = bufferMillis;
             this.eligibleForDeparture = eligibleForDeparture;
         }
 
@@ -374,6 +376,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             String name = hasPlace && s.place.name != null ? s.place.name.trim() : "";
             return new Event(s.key().encode(), s.name, name,
                     hasPlace ? s.place.lng : 0, hasPlace ? s.place.lat : 0, hasPlace, start,
+                    TimeUnit.MINUTES.toMillis(Math.max(0, s.arrivalBuffer)),
                     s.activated && s.status != ScheduleStatus.DONE && hasPlace);
         }
     }

@@ -19,7 +19,6 @@ import java.util.concurrent.TimeoutException;
 
 /** 동일한 GPS·경로 조회에서 환승 구간을 목적지부터 역산한다. */
 final class RealtimeDeparturePlanner {
-    static final long ARRIVAL_MARGIN = TimeUnit.MINUTES.toMillis(5);
     private static final long MAX_FORECAST = TimeUnit.MINUTES.toMillis(30);
     private static final long MAX_HEADWAY = TimeUnit.MINUTES.toMillis(30);
     private static final TimeZone SEOUL = TimeZone.getTimeZone("Asia/Seoul");
@@ -62,7 +61,7 @@ final class RealtimeDeparturePlanner {
         }
 
         long now = System.currentTimeMillis();
-        long arriveBy = event.start - ARRIVAL_MARGIN;
+        long arriveBy = event.start - event.bufferMillis;
         CheckerThread.Plan best = null;
         boolean allBlocked = true;
         for (RouteResult route : routes) {
