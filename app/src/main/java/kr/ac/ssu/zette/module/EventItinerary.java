@@ -1,4 +1,4 @@
-package kr.ac.ssu.zette;
+package kr.ac.ssu.zette.module;
 
 import kr.ac.ssu.zette.route.RouteResult;
 

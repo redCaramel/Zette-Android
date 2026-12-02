@@ -1,4 +1,4 @@
-package kr.ac.ssu.zette;
+package kr.ac.ssu.zette.module;
 
 import org.json.JSONArray;
 import org.json.JSONException;

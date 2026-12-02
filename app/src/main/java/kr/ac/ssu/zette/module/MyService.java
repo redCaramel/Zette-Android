@@ -1,4 +1,4 @@
-package kr.ac.ssu.zette;
+package kr.ac.ssu.zette.module;
 
 import android.Manifest;
 import android.app.Notification;
@@ -22,6 +22,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+
+import kr.ac.ssu.zette.BuildConfig;
 
 public class MyService extends Service {
     public static final String ACTION_REQUEST_INFO = "kr.ac.ssu.zette.action.REQUEST_INFO";
@@ -56,8 +58,8 @@ public class MyService extends Service {
         infoWorker = Executors.newSingleThreadExecutor();
         gpsReader = new GpsReader(getApplicationContext());
         infoRoutes = createRouteSource();
-        String busKey = optionalString("zette_realtime_bus_key");
-        String subwayKey = optionalString("zette_realtime_subway_key");
+        String busKey = BuildConfig.ZETTE_REALTIME_BUS_KEY.trim();
+        String subwayKey = BuildConfig.ZETTE_REALTIME_SUBWAY_KEY.trim();
         RealtimeTransitApi realtime = null;
         if (!busKey.isEmpty() || !subwayKey.isEmpty()) {
             realtimeWorker = new ThreadPoolExecutor(6, 6, 0L, TimeUnit.MILLISECONDS,
@@ -65,11 +67,6 @@ public class MyService extends Service {
             realtime = new RealtimeTransitApi(busKey, subwayKey, realtimeWorker);
         }
         checker = new CheckerThread(getApplicationContext(), gpsReader, createRouteSource(), realtime);
-    }
-
-    private String optionalString(String name) {
-        int id = getResources().getIdentifier(name, "string", getPackageName());
-        return id == 0 ? "" : getString(id).trim();
     }
 
     @Override

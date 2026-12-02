@@ -10,13 +10,13 @@ AndroidManifest.xml에서 <manifest> 안, <application> 바깥
 
 <!-- <application> 안 -->
 <service
-    android:name="kr.ac.ssu.zette.MyServiceTemplate"
+    android:name="kr.ac.ssu.zette.module.MyService"
     android:exported="false"
     android:foregroundServiceType="location"
     android:stopWithTask="false" />
 
 <receiver
-    android:name="kr.ac.ssu.zette.BootReceiver"
+    android:name="kr.ac.ssu.zette.module.BootReceiver"
     android:exported="false">
     <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />

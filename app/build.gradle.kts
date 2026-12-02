@@ -4,10 +4,6 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-val localProps = Properties().apply {
-    load(rootProject.file("local.properties").inputStream())
-}
-
 // 앱 키는 local.properties 에서 읽는다 (없으면 빈 값)
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
@@ -30,8 +26,10 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        buildConfigField("String", "KAKAO_REST_KEY", "\"${localProps.getProperty("KAKAO_REST_KEY")}\"")
-        buildConfigField("String", "SEOUL_BUS_KEY", "\"${localProps.getProperty("SEOUL_BUS_KEY")}\"")
+        buildConfigField("String", "KAKAO_REST_KEY", "\"${localProperties.getProperty("KAKAO_REST_KEY", "")}\"")
+        buildConfigField("String", "SEOUL_BUS_KEY", "\"${localProperties.getProperty("SEOUL_BUS_KEY", "")}\"")
+        buildConfigField("String", "ZETTE_REALTIME_BUS_KEY", "\"${localProperties.getProperty("zette_realtime_bus_key", "")}\"")
+        buildConfigField("String", "ZETTE_REALTIME_SUBWAY_KEY", "\"${localProperties.getProperty("zette_realtime_subway_key", "")}\"")
 
         buildConfigField("String", "KAKAO_NATIVE_APP_KEY", "\"$kakaoNativeAppKey\"")
         manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey
