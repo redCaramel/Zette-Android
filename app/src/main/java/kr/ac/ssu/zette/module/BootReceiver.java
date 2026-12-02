@@ -1,36 +1,19 @@
 package kr.ac.ssu.zette.module;
 
-import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
-import android.os.Build;
-import android.util.Log;
 
+/** 부팅·앱 업데이트·시간 변경 때 지워진 출발 알람을 다시 건다. */
 public class BootReceiver extends BroadcastReceiver {
-    private static final String TAG = "BootReceiver";
-
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-                && context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-                != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-
-        Intent serviceIntent = new Intent(context, MyService.class);
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(serviceIntent);
-            } else {
-                context.startService(serviceIntent);
-            }
-        } catch (IllegalStateException | SecurityException e) {
-            Log.w(TAG, "부팅 후 위치 서비스를 시작할 수 없습니다.", e);
+        String action = intent.getAction();
+        if (Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || Intent.ACTION_TIME_CHANGED.equals(action)
+                || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
+            DepartureAlarm.scheduleAsync(context, 0L, goAsync());
         }
     }
 }

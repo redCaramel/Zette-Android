@@ -106,6 +106,27 @@
             android:name=".ui.activity.ReceivedRoutineActivity"
             android:exported="false" />
 
+        <service
+            android:name=".module.MyService"
+            android:exported="false"
+            android:foregroundServiceType="location"
+            android:stopWithTask="false" />
+
+        <receiver
+            android:name=".module.BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".module.DepartureAlarm"
+            android:exported="false" />
+
         <receiver
             android:name=".widget.ZetteWidget"
             android:exported="true">

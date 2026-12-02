@@ -20,8 +20,18 @@ AndroidManifest.xml에서 <manifest> 안, <application> 바깥
     android:exported="false">
     <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
     </intent-filter>
 </receiver>
+
+<receiver
+    android:name="kr.ac.ssu.zette.module.DepartureAlarm"
+    android:exported="false" />
+
+서비스는 상시 실행하지 않는다. DepartureAlarm이 다음 일정의 예상 출발 35분 전에만 서비스를 깨우고,
+추적이 끝나면 서비스가 다음 알람을 맞추고 스스로 종료한다.
 
 #GpsReader.java 사용법
 

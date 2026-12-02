@@ -33,7 +33,8 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     private static final int LOOKAHEAD_DAYS = 7;
     static final long GPS_TIMEOUT = 10_000L;
     static final long ROUTE_TIMEOUT = 15_000L;
-    private static final long CALLER_WINDOW = TimeUnit.HOURS.toMillis(1);
+    // 알람으로 깨어난 직후 바로 추적을 시작할 수 있게 깨우는 시각보다 조금 넓게
+    private static final long CALLER_WINDOW = DepartureAlarm.LEAD + TimeUnit.MINUTES.toMillis(5);
     /** 일정 장소 좌표로 대중교통 경로를 조회한다. 콜백은 CheckerThread의 작업 실행기에 넣지 않는다. */
     public interface RouteSource {
         CompletableFuture<RouteResult> find(double originLng, double originLat,
@@ -153,6 +154,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     private volatile Plan checkerPlan;
     private final RealtimeTransitApi realtime;
     private boolean closed;
+    private volatile Runnable onCallerFinished;
 
     private static final class NotifiedPlan {
         final Plan plan;
@@ -240,9 +242,26 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     private synchronized void startCaller(Event event, Plan plan) {
         if (closed || callers.containsKey(event.id)) return;
         CallerThread caller = new CallerThread(context, gpsReader, routes, event, plan, realtime,
-                this::saveNotifiedPlan);
+                this::saveNotifiedPlan, this::callerFinished);
         callers.put(event.id, caller);
         caller.start();
+    }
+
+    void setOnCallerFinished(Runnable listener) {
+        onCallerFinished = listener;
+    }
+
+    private void callerFinished(CallerThread caller) {
+        synchronized (this) {
+            callers.values().remove(caller);
+        }
+        Runnable listener = onCallerFinished;
+        if (listener != null) listener.run();
+    }
+
+    synchronized boolean hasActiveCaller() {
+        callers.values().removeIf(caller -> !caller.isAlive());
+        return !callers.isEmpty();
     }
 
     synchronized void refreshCallers() {
@@ -400,7 +419,9 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             for (Schedule schedule : schedules.getSchedulesOn(today.plusDays(day))) {
                 Event event = Event.of(schedule);
                 if (event == null || event.start < now) continue;
-                if (eventId == null ? event.eligibleForDeparture : eventId.equals(event.id)) return event;
+                // 다음 일정을 찾을 때는 이미 알린 회차를 건너뛴다
+                if (eventId == null ? event.eligibleForDeparture && !CallerThread.wasNotified(context, event)
+                        : eventId.equals(event.id)) return event;
             }
         }
         return null;
@@ -416,11 +437,12 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         final long start;
         final long bufferMillis; // 일정별 도착 여유
         final ScheduleStatus status;
+        final Long travelMillis; // 저장된 계산 결과의 이동 시간 (없으면 null)
         final boolean eligibleForDeparture;
 
         private Event(String id, String title, String destination, double destLng, double destLat,
                 boolean hasPlace, long start, long bufferMillis, ScheduleStatus status,
-                boolean eligibleForDeparture) {
+                Long travelMillis, boolean eligibleForDeparture) {
             this.id = id;
             this.title = title;
             this.destination = destination;
@@ -430,6 +452,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             this.start = start;
             this.bufferMillis = bufferMillis;
             this.status = status;
+            this.travelMillis = travelMillis;
             this.eligibleForDeparture = eligibleForDeparture;
         }
 
@@ -442,6 +465,8 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             return new Event(s.key().encode(), s.name, name,
                     hasPlace ? s.place.lng : 0, hasPlace ? s.place.lat : 0, hasPlace, start,
                     TimeUnit.MINUTES.toMillis(Math.max(0, s.arrivalBuffer)), s.status,
+                    s.computed == null || s.computed.travelMinutes == null ? null
+                            : TimeUnit.MINUTES.toMillis(s.computed.travelMinutes),
                     s.activated && s.status != ScheduleStatus.DONE && hasPlace);
         }
     }

@@ -1,56 +1,35 @@
 package kr.ac.ssu.zette.module;
 
-import android.Manifest;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.location.Location;
-import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
-import android.os.VibrationEffect;
-import android.os.Vibrator;
-import android.speech.tts.TextToSpeech;
-import android.speech.tts.UtteranceProgressListener;
 import android.util.Log;
 
-import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
-import kr.ac.ssu.zette.R;
-import kr.ac.ssu.zette.data.local.SettingsStore;
-
-/** 한 일정의 출발 계획을 다시 계산하고 알림을 한 번 보낸다. */
+/** 한 일정의 출발 계획을 다시 계산하고 알림을 한 번 보낸다. 알림·출발이 끝나면 스레드도 끝난다. */
 public final class CallerThread extends Thread {
     private static final String TAG = "CallerThread";
-    private static final String LEGACY_CHANNEL = "departure_reminders";
-    private static final String CHANNEL_POPUP = "departure_popup";
-    private static final String CHANNEL_QUIET = "departure_quiet";
     private static final String PREFS = "departure_reminder_state";
     private static final String LEGACY_SENT = "last_notified_occurrence";
     private static final String SENT_PREFIX = "notified:";
-    private static final int NOTIFICATION_ID = 2301;
     private static final long MINUTE = 60_000L;
     private static final long RETRY_INTERVAL = MINUTE;
     // 예상 출발 30분 전부터 1분마다 실시간 도착 정보를 본다
     private static final long REALTIME_WINDOW = 30 * MINUTE;
     private static final long REALTIME_TIMEOUT = 12_000L;
-    private static final long IDLE_INTERVAL = 10 * MINUTE;
 
     private final Context context;
     private final GpsReader gpsReader;
     private final CheckerThread.RouteSource routes;
     private final RealtimeDeparturePlanner realtimePlanner;
     private final BiConsumer<CheckerThread.Plan, Long> notifiedPlan;
+    private final Consumer<CallerThread> onFinished;
     private final Object refreshLock = new Object();
 
     private boolean refreshRequested;
@@ -68,13 +47,14 @@ public final class CallerThread extends Thread {
 
     CallerThread(Context context, GpsReader gpsReader, CheckerThread.RouteSource routes,
             CheckerThread.Event event, CheckerThread.Plan plan, RealtimeTransitApi realtime,
-            BiConsumer<CheckerThread.Plan, Long> notifiedPlan) {
+            BiConsumer<CheckerThread.Plan, Long> notifiedPlan, Consumer<CallerThread> onFinished) {
         super("departure-" + event.id);
         this.context = context.getApplicationContext();
         this.gpsReader = gpsReader;
         this.routes = routes;
         this.realtimePlanner = realtime == null ? null : new RealtimeDeparturePlanner(realtime);
         this.notifiedPlan = notifiedPlan;
+        this.onFinished = onFinished;
         this.event = event;
         this.plan = plan;
         this.publishedPlan = plan;
@@ -93,6 +73,14 @@ public final class CallerThread extends Thread {
 
     @Override
     public void run() {
+        try {
+            track();
+        } finally {
+            onFinished.accept(this);
+        }
+    }
+
+    private void track() {
         boolean sent = wasNotified(context, event);
         while (!isInterrupted()) {
             try {
@@ -111,12 +99,8 @@ public final class CallerThread extends Thread {
                 }
                 event = updated;
                 boolean updating = sent && sentPlan != null && now < sentPlan.departAtMillis;
-                if (!event.eligibleForDeparture || sent && !updating) {
-                    plan = null;
-                    publishedPlan = null;
-                    waitForRefresh(Math.min(IDLE_INTERVAL, event.start - now));
-                    continue;
-                }
+                // 예약이 꺼졌거나 알림 후 출발 시각이 지나면 추적을 끝낸다
+                if (!event.eligibleForDeparture || sent && !updating) return;
 
                 if (!updating) {
                     // 예상 기준 출발 시각에 깨어났으면 재계산 전에 바로 알린다
@@ -249,38 +233,18 @@ public final class CallerThread extends Thread {
     }
 
     private boolean sendNotification(long now, boolean silent) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            return false;
-        }
-
-        NotificationManager manager = context.getSystemService(NotificationManager.class);
-        if (!manager.areNotificationsEnabled()) return false;
-        SettingsStore settings = SettingsStore.getInstance(context);
-        String channel = settings.isScreenAlertEnabled() ? CHANNEL_POPUP : CHANNEL_QUIET;
-        createChannels(manager);
-        if (manager.getNotificationChannel(channel).getImportance()
-                == NotificationManager.IMPORTANCE_NONE) return false;
-
-        String title = event.title == null ? "출발 알림" : event.title;
-        String message = message(now);
         String occurrence = plan.occurrenceId();
-        Notification.Builder builder = new Notification.Builder(context, channel)
-                .setSmallIcon(R.drawable.ic_notifications)
-                .setContentTitle(title)
-                .setContentText(message)
-                .setOnlyAlertOnce(true)
-                .setAutoCancel(true);
-        PendingIntent open = openApp(occurrence);
-        if (open != null) builder.setContentIntent(open);
-        manager.notify(occurrence, NOTIFICATION_ID, builder.build());
+        String title = event.title == null ? "출발 알림" : event.title;
+        if (!DepartureNotifier.show(context, occurrence, title, message(now), silent)) return false;
         if (!noOnTimeRoute) notifiedPlan.accept(plan, now);
         sentPlan = plan;
-        if (silent) return true;
+        if (!silent) markNotified(context, occurrence, event.start);
+        return true;
+    }
 
-        if (settings.isVibrationEnabled()) vibrate();
-        if (settings.isVoiceEnabled()) speak(title + ". " + message);
+    // 같은 회차는 다시 알리지 않도록 기록한다 (지난 기록은 지운다)
+    static void markNotified(Context context, String occurrence, long start) {
+        long now = System.currentTimeMillis();
         SharedPreferences state = prefs(context);
         SharedPreferences.Editor edit = state.edit();
         state.getAll().forEach((key, value) -> {
@@ -288,8 +252,7 @@ public final class CallerThread extends Thread {
                 edit.remove(key);
             }
         });
-        edit.putLong(SENT_PREFIX + occurrence, event.start).apply();
-        return true;
+        edit.putLong(SENT_PREFIX + occurrence, start).apply();
     }
 
     private String message(long now) {
@@ -306,69 +269,6 @@ public final class CallerThread extends Thread {
 
     private static long minutes(long millis) {
         return (millis + MINUTE - 1L) / MINUTE;
-    }
-
-    // 화면 알림 설정은 팝업/조용히 채널로 나눈다. 진동은 설정에 따라 직접 울린다.
-    private static void createChannels(NotificationManager manager) {
-        if (manager.getNotificationChannel(LEGACY_CHANNEL) != null) {
-            manager.deleteNotificationChannel(LEGACY_CHANNEL);
-        }
-        NotificationChannel popup = new NotificationChannel(
-                CHANNEL_POPUP, "출발 알림", NotificationManager.IMPORTANCE_HIGH);
-        popup.enableVibration(false);
-        NotificationChannel quiet = new NotificationChannel(
-                CHANNEL_QUIET, "출발 알림 (조용히)", NotificationManager.IMPORTANCE_LOW);
-        quiet.enableVibration(false);
-        manager.createNotificationChannel(popup);
-        manager.createNotificationChannel(quiet);
-    }
-
-    private PendingIntent openApp(String occurrence) {
-        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-        if (launch == null) return null;
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-        return PendingIntent.getActivity(context, occurrence.hashCode(), launch,
-                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    }
-
-    private void vibrate() {
-        Vibrator vibrator = context.getSystemService(Vibrator.class);
-        if (vibrator != null && vibrator.hasVibrator()) {
-            vibrator.vibrate(VibrationEffect.createWaveform(new long[]{0, 400, 200, 400}, -1));
-        }
-    }
-
-    // TextToSpeech는 메인 스레드에서 만들고, 읽기가 끝나면 바로 해제한다
-    private void speak(String text) {
-        new Handler(Looper.getMainLooper()).post(() -> {
-            TextToSpeech[] tts = new TextToSpeech[1];
-            tts[0] = new TextToSpeech(context, status -> {
-                if (status != TextToSpeech.SUCCESS) {
-                    tts[0].shutdown();
-                    return;
-                }
-                tts[0].setLanguage(Locale.KOREAN);
-                tts[0].setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override
-                    public void onStart(String utteranceId) {
-                    }
-
-                    @Override
-                    public void onDone(String utteranceId) {
-                        tts[0].shutdown();
-                    }
-
-                    @Override
-                    public void onError(String utteranceId) {
-                        tts[0].shutdown();
-                    }
-                });
-                if (tts[0].speak(text, TextToSpeech.QUEUE_FLUSH, null, "departure")
-                        != TextToSpeech.SUCCESS) {
-                    tts[0].shutdown();
-                }
-            });
-        });
     }
 
     private static SharedPreferences prefs(Context context) {
