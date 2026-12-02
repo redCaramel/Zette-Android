@@ -4,6 +4,10 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+val localProps = Properties().apply {
+    load(rootProject.file("local.properties").inputStream())
+}
+
 // 앱 키는 local.properties 에서 읽는다 (없으면 빈 값)
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
@@ -25,6 +29,9 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "KAKAO_REST_KEY", "\"${localProps.getProperty("KAKAO_REST_KEY")}\"")
+        buildConfigField("String", "SEOUL_BUS_KEY", "\"${localProps.getProperty("SEOUL_BUS_KEY")}\"")
 
         buildConfigField("String", "KAKAO_NATIVE_APP_KEY", "\"$kakaoNativeAppKey\"")
         manifestPlaceholders["KAKAO_NATIVE_APP_KEY"] = kakaoNativeAppKey
@@ -92,4 +99,8 @@ dependencies {
 
     // Kakao
     implementation(libs.kakao.share)
+
+    implementation("com.squareup.retrofit2:retrofit:2.11.0")
+    implementation("com.squareup.retrofit2:converter-gson:2.11.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
