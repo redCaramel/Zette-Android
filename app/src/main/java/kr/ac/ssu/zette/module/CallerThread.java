@@ -135,6 +135,7 @@ public final class CallerThread extends Thread {
                 long checkStartedAt = now;
                 recalculate(event.start);
                 now = System.currentTimeMillis();
+                CheckerThread.saveComputed(context, event, plan, noOnTimeRoute, now);
                 synchronized (refreshLock) {
                     if (isInterrupted()) return;
                     if (refreshRequested) {

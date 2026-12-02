@@ -4,6 +4,7 @@ import android.content.Context;
 import android.location.Location;
 import android.util.Log;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -20,8 +21,11 @@ import java.util.concurrent.TimeoutException;
 
 import kr.ac.ssu.zette.data.local.ScheduleRepository;
 import kr.ac.ssu.zette.data.local.ZetteData;
+import kr.ac.ssu.zette.dto.ComputedRoute;
 import kr.ac.ssu.zette.dto.Schedule;
+import kr.ac.ssu.zette.dto.ScheduleKey;
 import kr.ac.ssu.zette.dto.ScheduleStatus;
+import kr.ac.ssu.zette.widget.ZetteWidget;
 
 /** 다음 방문 일정의 출발 시각을 계산한다. */
 public final class CheckerThread implements Runnable, AutoCloseable {
@@ -208,6 +212,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {
                 Plan plan = selectCallerPlan(event, result, resolvedAt);
                 checkerPlan = plan;
+                saveComputed(context, event, plan, null, resolvedAt);
                 if (shouldStartCaller(plan, result, resolvedAt, event.bufferMillis)) {
                     startCaller(event, plan);
                 }
@@ -320,6 +325,63 @@ public final class CheckerThread implements Runnable, AutoCloseable {
                 : new Plan(event.id, event.title, event.start, latest.departAtMillis, false, latest.transit);
     }
 
+    // shortcut: 같은 값 재저장은 프로세스 메모리로만 거른다, 데이터 초기화 직후엔 다음 변경 때까지 비어 있을 수 있음
+    private static final Map<String, String> savedComputed = new ConcurrentHashMap<>();
+
+    /**
+     * 계산한 출발 계획을 일정에 저장해 Hero·위젯·07·캘린더가 읽게 한다. 바뀐 경우에만 쓴다.
+     * late가 null이면 상태는 건드리지 않고, true/false면 LATE ↔ RESERVED를 맞춘다.
+     */
+    static void saveComputed(Context context, Event event, Plan plan, Boolean late, long now) {
+        if (plan == null) return;
+        try {
+            Integer travel = plan.itinerary == null ? null
+                    : (int) Math.max(1L, (plan.itinerary.arrivalAt - plan.departAtMillis + 59_999L) / 60_000L);
+            String summary = routeSummary(plan);
+            long departMinute = plan.departAtMillis / 60_000L;
+            boolean toLate = Boolean.TRUE.equals(late) && event.status != ScheduleStatus.LATE;
+            boolean toReserved = Boolean.FALSE.equals(late) && event.status == ScheduleStatus.LATE;
+            String value = departMinute + "|" + travel + "|" + summary;
+            if (value.equals(savedComputed.get(event.id)) && !toLate && !toReserved) return;
+
+            kr.ac.ssu.zette.data.ScheduleSource source = ZetteData.get(context).scheduleSource();
+            ScheduleKey key = ScheduleKey.decode(event.id);
+            source.updateComputed(key, new ComputedRoute(toLocal(plan.departAtMillis), travel, summary,
+                    toLocal(now)));
+            if (toLate) {
+                // 지금 출발해도 늦을 때: 지금 + 이동 시간에 도착
+                source.updateStatus(key, ScheduleStatus.LATE,
+                        travel == null ? null : toLocal(now + travel * 60_000L));
+            } else if (toReserved) {
+                source.updateStatus(key, ScheduleStatus.RESERVED, null);
+            }
+            savedComputed.put(event.id, value);
+            ZetteWidget.update(context);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "계산 결과 저장 실패", e);
+        }
+    }
+
+    // 탈것 순서. 실시간으로 고른 노선이 있으면 그 노선을 쓴다. 예: "152번 버스 → 2호선"
+    static String routeSummary(Plan plan) {
+        if (plan.itinerary == null) return null;
+        Map<kr.ac.ssu.zette.route.RouteResult.Segment, String> chosen = new HashMap<>();
+        for (EventItinerary.Ride ride : plan.itinerary.rides) chosen.put(ride.segment, ride.line);
+        List<String> parts = new ArrayList<>();
+        for (kr.ac.ssu.zette.route.RouteResult.Segment segment : plan.itinerary.route.getSegments()) {
+            if ("WALKING".equals(segment.type)) continue;
+            String line = chosen.get(segment);
+            if (line == null && !segment.lineNames.isEmpty()) line = segment.lineNames.get(0);
+            if (line == null) continue;
+            parts.add("BUS".equals(segment.type) && !line.endsWith("버스") ? line + "번 버스" : line);
+        }
+        return parts.isEmpty() ? "도보" : String.join(" → ", parts);
+    }
+
+    private static LocalDateTime toLocal(long millis) {
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault());
+    }
+
     // id가 null이면 출발 대상인 다음 일정, 아니면 그 키의 장소 있는 일정
     static Event readEvent(Context context, long now, String eventId) {
         Event event = scan(context, now, eventId);
@@ -353,10 +415,12 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         final boolean hasPlace;
         final long start;
         final long bufferMillis; // 일정별 도착 여유
+        final ScheduleStatus status;
         final boolean eligibleForDeparture;
 
         private Event(String id, String title, String destination, double destLng, double destLat,
-                boolean hasPlace, long start, long bufferMillis, boolean eligibleForDeparture) {
+                boolean hasPlace, long start, long bufferMillis, ScheduleStatus status,
+                boolean eligibleForDeparture) {
             this.id = id;
             this.title = title;
             this.destination = destination;
@@ -365,6 +429,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             this.hasPlace = hasPlace;
             this.start = start;
             this.bufferMillis = bufferMillis;
+            this.status = status;
             this.eligibleForDeparture = eligibleForDeparture;
         }
 
@@ -376,7 +441,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             String name = hasPlace && s.place.name != null ? s.place.name.trim() : "";
             return new Event(s.key().encode(), s.name, name,
                     hasPlace ? s.place.lng : 0, hasPlace ? s.place.lat : 0, hasPlace, start,
-                    TimeUnit.MINUTES.toMillis(Math.max(0, s.arrivalBuffer)),
+                    TimeUnit.MINUTES.toMillis(Math.max(0, s.arrivalBuffer)), s.status,
                     s.activated && s.status != ScheduleStatus.DONE && hasPlace);
         }
     }
