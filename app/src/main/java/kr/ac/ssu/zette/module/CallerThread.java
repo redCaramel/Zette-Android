@@ -76,6 +76,7 @@ public final class CallerThread extends Thread {
         try {
             track();
         } finally {
+            LiveDeparture.clear();
             onFinished.accept(this);
         }
     }
@@ -120,6 +121,7 @@ public final class CallerThread extends Thread {
                 recalculate(event.start);
                 now = System.currentTimeMillis();
                 CheckerThread.saveComputed(context, event, plan, noOnTimeRoute, now);
+                if (plan != null) LiveDeparture.publish(LiveDeparture.from(event.id, plan, live, noOnTimeRoute, now));
                 synchronized (refreshLock) {
                     if (isInterrupted()) return;
                     if (refreshRequested) {

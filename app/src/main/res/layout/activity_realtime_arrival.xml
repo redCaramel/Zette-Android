@@ -167,7 +167,8 @@
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginStart="@dimen/space_1"
-                                    android:text="@string/detail_sample_bus_number"
+                                    android:id="@+id/tv_target_line"
+                                    tools:text="@string/detail_sample_bus_number"
                                     android:textAppearance="@style/TextAppearance.Zette.Label"
                                     android:textColor="@color/text_on_ink" />
                             </LinearLayout>
@@ -176,7 +177,8 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="@dimen/space_2"
-                                android:text="@string/realtime_sample_stop"
+                                android:id="@+id/tv_target_stop"
+                                tools:text="@string/realtime_sample_stop"
                                 android:textAppearance="@style/TextAppearance.Zette.Subtitle"
                                 android:textColor="@color/text_on_dark" />
                         </LinearLayout>
@@ -191,7 +193,8 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="@string/detail_sample_arrival_in"
+                                android:id="@+id/tv_target_eta"
+                                tools:text="@string/detail_sample_arrival_in"
                                 android:textAppearance="@style/TextAppearance.Zette.Display"
                                 android:textColor="@color/text_on_dark" />
 
@@ -209,7 +212,8 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
-                            android:text="@string/realtime_sample_summary"
+                            android:id="@+id/tv_target_summary"
+                            tools:text="@string/realtime_sample_summary"
                             android:textAppearance="@style/TextAppearance.Zette.Body"
                             android:textColor="@color/text_on_dark_soft" />
                     </LinearLayout>
@@ -231,6 +235,7 @@
                         android:orientation="vertical">
 
                         <LinearLayout
+                            android:id="@+id/row_bus_1"
                             android:layout_width="match_parent"
                             android:layout_height="72dp"
                             android:gravity="center_vertical"
@@ -255,14 +260,16 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="@string/realtime_sample_bus_1_name"
+                                    android:id="@+id/tv_bus_1_name"
+                                    tools:text="@string/realtime_sample_bus_1_name"
                                     android:textAppearance="@style/TextAppearance.Zette.Subtitle"
                                     android:textColor="@color/text_primary" />
 
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="@string/realtime_sample_bus_1_meta"
+                                    android:id="@+id/tv_bus_1_meta"
+                                    tools:text="@string/realtime_sample_bus_1_meta"
                                     android:textAppearance="@style/TextAppearance.Zette.Body"
                                     android:textColor="@color/text_secondary" />
                             </LinearLayout>
@@ -271,18 +278,21 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="@dimen/space_3"
-                                android:text="@string/realtime_sample_bus_1_eta"
+                                android:id="@+id/tv_bus_1_eta"
+                                tools:text="@string/realtime_sample_bus_1_eta"
                                 android:textAppearance="@style/TextAppearance.Zette.Caption"
                                 android:textColor="@color/text_secondary" />
                         </LinearLayout>
 
                         <View
+                            android:id="@+id/divider_bus_2"
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
                             android:layout_marginStart="@dimen/space_3"
                             android:background="@color/border_hairline" />
 
                         <LinearLayout
+                            android:id="@+id/row_bus_2"
                             android:layout_width="match_parent"
                             android:layout_height="72dp"
                             android:gravity="center_vertical"
@@ -307,14 +317,16 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="@string/realtime_sample_bus_2_name"
+                                    android:id="@+id/tv_bus_2_name"
+                                    tools:text="@string/realtime_sample_bus_2_name"
                                     android:textAppearance="@style/TextAppearance.Zette.Subtitle"
                                     android:textColor="@color/text_primary" />
 
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="@string/realtime_sample_bus_2_meta"
+                                    android:id="@+id/tv_bus_2_meta"
+                                    tools:text="@string/realtime_sample_bus_2_meta"
                                     android:textAppearance="@style/TextAppearance.Zette.Body"
                                     android:textColor="@color/text_secondary" />
                             </LinearLayout>
@@ -323,18 +335,21 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="@dimen/space_3"
-                                android:text="@string/realtime_sample_bus_2_eta"
+                                android:id="@+id/tv_bus_2_eta"
+                                tools:text="@string/realtime_sample_bus_2_eta"
                                 android:textAppearance="@style/TextAppearance.Zette.Caption"
                                 android:textColor="@color/text_secondary" />
                         </LinearLayout>
 
                         <View
+                            android:id="@+id/divider_bus_3"
                             android:layout_width="match_parent"
                             android:layout_height="1dp"
                             android:layout_marginStart="@dimen/space_3"
                             android:background="@color/border_hairline" />
 
                         <LinearLayout
+                            android:id="@+id/row_bus_3"
                             android:layout_width="match_parent"
                             android:layout_height="72dp"
                             android:gravity="center_vertical"
@@ -359,14 +374,16 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="@string/realtime_sample_bus_3_name"
+                                    android:id="@+id/tv_bus_3_name"
+                                    tools:text="@string/realtime_sample_bus_3_name"
                                     android:textAppearance="@style/TextAppearance.Zette.Subtitle"
                                     android:textColor="@color/text_primary" />
 
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="@string/realtime_sample_bus_3_meta"
+                                    android:id="@+id/tv_bus_3_meta"
+                                    tools:text="@string/realtime_sample_bus_3_meta"
                                     android:textAppearance="@style/TextAppearance.Zette.Body"
                                     android:textColor="@color/text_secondary" />
                             </LinearLayout>
@@ -375,7 +392,8 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="@dimen/space_3"
-                                android:text="@string/realtime_sample_bus_3_eta"
+                                android:id="@+id/tv_bus_3_eta"
+                                tools:text="@string/realtime_sample_bus_3_eta"
                                 android:textAppearance="@style/TextAppearance.Zette.Caption"
                                 android:textColor="@color/text_secondary" />
                         </LinearLayout>
@@ -422,7 +440,8 @@
                                     android:textColor="@color/text_secondary" />
 
                                 <TextView
-                                    android:text="@string/realtime_sample_stop"
+                                    android:id="@+id/tv_stop"
+                                    tools:text="@string/realtime_sample_stop"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
@@ -465,7 +484,8 @@
                                     android:textColor="@color/text_secondary" />
 
                                 <TextView
-                                    android:text="@string/realtime_sample_walk"
+                                    android:id="@+id/tv_walk"
+                                    tools:text="@string/realtime_sample_walk"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"
@@ -508,7 +528,8 @@
                                     android:textColor="@color/text_secondary" />
 
                                 <TextView
-                                    android:text="@string/realtime_sample_buses"
+                                    android:id="@+id/tv_buses"
+                                    tools:text="@string/realtime_sample_buses"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="2dp"

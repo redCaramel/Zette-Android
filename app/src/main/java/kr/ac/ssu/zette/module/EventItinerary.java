@@ -27,11 +27,21 @@ final class EventItinerary {
     final RouteResult route;
     final long arrivalAt;
     final List<Ride> rides;
+    // 첫 정류장 도착 예정 (실시간, 최대 3대)과 그 정류장까지 걷는 시간. 모르면 빈 목록, -1
+    final List<RealtimeTransitApi.Arrival> firstStop;
+    final long walkToStopMillis;
 
     EventItinerary(RouteResult route, long arrivalAt, List<Ride> rides) {
+        this(route, arrivalAt, rides, Collections.emptyList(), -1L);
+    }
+
+    EventItinerary(RouteResult route, long arrivalAt, List<Ride> rides,
+            List<RealtimeTransitApi.Arrival> firstStop, long walkToStopMillis) {
         this.route = route;
         this.arrivalAt = arrivalAt;
         this.rides = Collections.unmodifiableList(new ArrayList<>(rides));
+        this.firstStop = Collections.unmodifiableList(new ArrayList<>(firstStop));
+        this.walkToStopMillis = walkToStopMillis;
     }
 
     Ride nextRide(long now) {

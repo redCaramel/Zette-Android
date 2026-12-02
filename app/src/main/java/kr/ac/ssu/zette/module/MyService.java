@@ -145,8 +145,14 @@ public class MyService extends Service {
         return START_STICKY;
     }
 
-    /** 알람·부팅 등에서 서비스를 시작한다. 백그라운드 시작이 막히면 로그만 남긴다. */
-    static void start(Context context) {
+    /** 알람·화면 등에서 서비스를 시작한다. 위치 권한이 없거나 백그라운드 시작이 막히면 시작하지 않는다. */
+    public static void start(Context context) {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED
+                && context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
         try {
             context.startForegroundService(new Intent(context, MyService.class));
         } catch (IllegalStateException | SecurityException e) {

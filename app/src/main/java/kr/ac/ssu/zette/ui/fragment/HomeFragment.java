@@ -32,6 +32,8 @@ import kr.ac.ssu.zette.databinding.FragmentHomeBinding;
 import kr.ac.ssu.zette.dto.Schedule;
 import kr.ac.ssu.zette.dto.ScheduleKey;
 import kr.ac.ssu.zette.dto.ScheduleStatus;
+import kr.ac.ssu.zette.module.LiveDeparture;
+import kr.ac.ssu.zette.module.MyService;
 import kr.ac.ssu.zette.ui.Loading;
 import kr.ac.ssu.zette.ui.Network;
 import kr.ac.ssu.zette.ui.activity.RealtimeArrivalActivity;
@@ -59,15 +61,12 @@ public class HomeFragment extends Fragment {
     private boolean heroLoading;
     // 02-E: 출발 시각을 못 받으면 Hero 자리에 오류 카드. 연결되면 자동으로 다시 계산한다
     private boolean heroError;
-    // 03: 출발할 때 Hero 의 버스 도착 정보. departingFor 일정의 값이고, departingBus 가 null 이면 불러오는 중
+    // 03: 출발할 때 Hero 의 버스 도착 정보. 출발 추적 서비스가 올린 실시간 결과를 그대로 쓴다
     @Nullable
-    private ScheduleKey departingFor;
+    private LiveDeparture.Snapshot live;
+    // 서비스를 깨운 일정 (같은 일정으로 매 분 다시 깨우지 않게)
     @Nullable
-    private String departingBus;
-    private int departingArrivalMinutes;
-    @Nullable
-    private String departingStop;
-    private int departingWalkMinutes;
+    private ScheduleKey serviceRequestedFor;
     // View.postDelayed 는 화면 전환 애니메이션으로 View 가 먼저 떨어지면 취소되지 않아 Handler 에 예약한다
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable heroLoaded = () -> {
@@ -132,6 +131,10 @@ public class HomeFragment extends Fragment {
         binding.layoutHeroCalculating.tvLoading.setTextColor(
                 ContextCompat.getColor(requireContext(), R.color.text_on_dark_soft));
         binding.heroError.btnRetry.setOnClickListener(v -> loadHero());
+        LiveDeparture.observe().observe(getViewLifecycleOwner(), snapshot -> {
+            live = snapshot;
+            renderHero(latestSchedules);
+        });
         Network.get(requireContext()).observe(getViewLifecycleOwner(), online -> {
             if (online && heroError) loadHero();
         });
@@ -140,10 +143,8 @@ public class HomeFragment extends Fragment {
 
     private void loadHero() {
         handler.removeCallbacks(heroLoaded);
-        handler.removeCallbacks(departingLoaded);
         heroLoading = true;
         heroError = false;
-        departingFor = null;
         renderHero(latestSchedules);
         // TODO - api연결 구현
         handler.postDelayed(heroLoaded, Loading.FAKE_DELAY_MS);
@@ -222,6 +223,8 @@ public class HomeFragment extends Fragment {
         LocalDateTime now = LocalDateTime.now();
         heroSchedule = findNearest(schedules, now);
         HeroState state = heroStateOf(schedules, heroSchedule, now);
+        // 실시간 결과가 올라온 일정이면 출발 시각 전이라도 탈 차를 보여준다
+        if (state == HeroState.UPCOMING && liveFor(heroSchedule) != null) state = HeroState.DEPARTING;
         if (state == HeroState.EMPTY_NONE || state == HeroState.EMPTY_DONE) {
             binding.heroEmpty.tvEmptyBody.setText(state == HeroState.EMPTY_DONE
                     ? R.string.hero_empty_body_done : R.string.hero_empty_body_none);
@@ -266,15 +269,22 @@ public class HomeFragment extends Fragment {
         }
     }
 
-    // 출발할 때 Hero. 이 일정의 버스 도착 정보가 아직 없으면 불러온다 (03-L)
+    @Nullable
+    private LiveDeparture.Snapshot liveFor(@Nullable Schedule s) {
+        LiveDeparture.Snapshot snapshot = live;
+        return s != null && snapshot != null && snapshot.target != null
+                && snapshot.eventId.equals(s.key().encode()) ? snapshot : null;
+    }
+
+    // 출발할 때 Hero. 이 일정의 실시간 결과가 아직 없으면 서비스를 깨우고 기다린다 (03-L)
     private void renderDeparting(@NonNull Schedule s) {
-        if (!s.key().equals(departingFor)) {
-            departingFor = s.key();
-            loadDeparting();
-            return;     // loadDeparting 이 다시 그린다
+        LiveDeparture.Snapshot snapshot = liveFor(s);
+        if (snapshot == null && !s.key().equals(serviceRequestedFor)) {
+            serviceRequestedFor = s.key();
+            MyService.start(requireContext());
         }
         binding.heroDeparting.getRoot().setVisibility(View.VISIBLE);
-        boolean loading = departingBus == null;
+        boolean loading = snapshot == null;
         binding.heroDeparting.layoutDepartingEyebrow.setVisibility(loading ? View.GONE : View.VISIBLE);
         binding.heroDeparting.layoutDepartingCountdown.setVisibility(loading ? View.GONE : View.VISIBLE);
         binding.heroDeparting.layoutDepartingLoading.getRoot().setVisibility(loading ? View.VISIBLE : View.GONE);
@@ -285,42 +295,16 @@ public class HomeFragment extends Fragment {
             binding.heroDeparting.tvDepartingWalk.setText(R.string.home_hero_departure_calculating);
             return;
         }
-        binding.heroDeparting.tvDepartingTitle.setText(
-                getString(R.string.hero_departing_title, departingBus, departingArrivalMinutes));
+        LiveDeparture.Bus target = snapshot.target;
+        int arrivalMinutes = (int) Math.max(0, (target.arriveAtMillis - System.currentTimeMillis() + 59_999) / 60_000);
+        binding.heroDeparting.tvDepartingTitle.setText(getString(target.subway
+                ? R.string.hero_departing_title_subway : R.string.hero_departing_title, target.line, arrivalMinutes));
         binding.heroDeparting.tvDepartingArrival.setText(
-                getString(R.string.hero_departing_arrival, departingArrivalMinutes));
-        binding.heroDeparting.tvDepartingStop.setText(departingStop);
-        binding.heroDeparting.tvDepartingWalk.setText(getString(R.string.hero_departing_walk, departingWalkMinutes));
-    }
-
-    // 03-L: 출발할 때 Hero 에 타야 할 버스 도착 정보를 불러온다
-    private void loadDeparting() {
-        handler.removeCallbacks(departingLoaded);
-        departingBus = null;
-        renderHero(latestSchedules);
-        // TODO - api연결 구현: 실시간 버스 도착 API 로 바꾸고 결과를 applyDeparting 으로 넘긴다. 지금은 3초 뒤 샘플
-        handler.postDelayed(departingLoaded, Loading.FAKE_DELAY_MS);
-    }
-
-    private final Runnable departingLoaded = () -> {
-        if (binding == null) return;
-        // TODO - api연결 구현: 실제 응답 실패(10초 초과·5xx)도 오류로 처리
-        if (!Network.get(requireContext()).isOnline()) {
-            heroError = true;
-            departingFor = null;    // 다시 시도하면 처음부터 불러온다
-            renderHero(latestSchedules);
-            return;
-        }
-        applyDeparting(getString(R.string.detail_sample_bus_number), 8, getString(R.string.realtime_sample_stop), 4);
-    };
-
-    // 출발할 때 Hero 에 버스 도착 정보를 넣는다
-    private void applyDeparting(@NonNull String busNumber, int arrivalMinutes, @NonNull String stopName, int walkMinutes) {
-        departingBus = busNumber;
-        departingArrivalMinutes = arrivalMinutes;
-        departingStop = stopName;
-        departingWalkMinutes = walkMinutes;
-        if (binding != null) renderHero(latestSchedules);
+                getString(R.string.hero_departing_arrival, arrivalMinutes));
+        binding.heroDeparting.tvDepartingStop.setText(snapshot.boardStop);
+        binding.heroDeparting.tvDepartingWalk.setText(snapshot.walkMillis >= 0
+                ? getString(R.string.hero_departing_walk, (int) ((snapshot.walkMillis + 59_999) / 60_000))
+                : getString(R.string.home_hero_departure_calculating));
     }
 
     @Nullable
@@ -362,8 +346,8 @@ public class HomeFragment extends Fragment {
     public void onDestroyView() {
         super.onDestroyView();
         handler.removeCallbacks(heroLoaded);
-        handler.removeCallbacks(departingLoaded);
-        departingFor = null;
+        serviceRequestedFor = null;
+        live = null;
         firstLoad.cancel();
         heroLoading = false;
         binding = null;

@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.widget.TextView;
 
 import androidx.activity.EdgeToEdge;
 import androidx.annotation.NonNull;
@@ -18,9 +19,11 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
@@ -29,17 +32,21 @@ import kr.ac.ssu.zette.data.local.ZetteData;
 import kr.ac.ssu.zette.databinding.ActivityRealtimeArrivalBinding;
 import kr.ac.ssu.zette.dto.Schedule;
 import kr.ac.ssu.zette.dto.ScheduleKey;
+import kr.ac.ssu.zette.module.LiveDeparture;
+import kr.ac.ssu.zette.module.MyService;
 import kr.ac.ssu.zette.ui.KakaoMap;
 import kr.ac.ssu.zette.ui.Loading;
 import kr.ac.ssu.zette.ui.Network;
 
 // 실시간 도착 (Figma 07). 홈 Hero 에서 들어온다.
-// 출발 1시간 전보다 이르면 예상 출발만 보여주는 07-1 화면, 그 뒤로는 실시간 도착 화면. 매 분 다시 판단한다
-// shortcut: 버스 도착 정보(도착 카드·도착 예정 목록·승차 정류장)는 샘플 문자열이다. 실시간 API 연결 시 교체
+// 출발 35분 전보다 이르면 예상 출발만 보여주는 07-1 화면, 그 뒤로는 실시간 도착 화면. 매 분 다시 판단한다
+// 실시간 도착 정보는 출발 추적 서비스가 올린 LiveDeparture 를 그대로 보여준다 (API 를 따로 부르지 않음)
 public class RealtimeArrivalActivity extends AppCompatActivity {
 
     private static final String EXTRA_KEY = "schedule_key";
-    static final long REALTIME_WINDOW_MINUTES = 60;   // 출발 몇 분 전부터 실시간 도착을 보여줄지
+    static final long REALTIME_WINDOW_MINUTES = 35;   // 출발 몇 분 전부터 실시간 도착을 보여줄지 (서비스가 깨어나는 시점)
+    private static final long LIVE_TIMEOUT_MS = 30_000;   // 이 안에 실시간 결과가 안 오면 오류 화면
+    private static final long STALE_MS = 120_000;         // 이보다 오래된 결과면 "몇 시 기준" 배너
 
     private static final DateTimeFormatter TIME_FORMAT =
             DateTimeFormatter.ofPattern("a h:mm", Locale.KOREAN);
@@ -60,6 +67,9 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
     // 07-E: 보여줄 값이 없으면 전체 화면 오류, 이미 보여주던 값이 있으면 "몇 시 기준" 배너만 띄운다
     private boolean hasContent;
     private LocalTime lastUpdated;
+    private ScheduleKey key;
+    @Nullable
+    private LiveDeparture.Snapshot live;
 
     @NonNull
     public static Intent intent(@NonNull Context context, @NonNull ScheduleKey key) {
@@ -83,7 +93,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
             finish();
             return;
         }
-        ScheduleKey key = ScheduleKey.decode(encodedKey);
+        key = ScheduleKey.decode(encodedKey);
 
         binding.btnBack.setOnClickListener(v -> getOnBackPressedDispatcher().onBackPressed());
         binding.arrivalSkeleton.layoutSkeletonChips.setVisibility(View.GONE);
@@ -95,6 +105,11 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
             boolean showingError = binding.networkBanner.getRoot().getVisibility() == View.VISIBLE
                     || binding.layoutOffline.getVisibility() == View.VISIBLE;
             if (online && showingError && mode == Mode.REALTIME) loadArrivals();
+        });
+
+        LiveDeparture.observe().observe(this, snapshot -> {
+            live = snapshot;
+            renderLive();
         });
 
         // 삭제되었거나 찾을 수 없는 일정이면 닫는다. 예상 출발이 다시 계산되면 모드도 다시 정한다
@@ -149,7 +164,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
         }
     }
 
-    // 출발 1시간 전이 되기 전이면 07-1
+    // 출발 35분 전이 되기 전이면 07-1
     @NonNull
     static Mode modeAt(@NonNull LocalDateTime now, @NonNull LocalDateTime departure) {
         return now.isBefore(departure.minusMinutes(REALTIME_WINDOW_MINUTES)) ? Mode.FAR : Mode.REALTIME;
@@ -168,7 +183,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
         binding.layoutFar.setVisibility(far ? View.VISIBLE : View.GONE);
         binding.btnOpenMap.setVisibility(far ? View.GONE : View.VISIBLE);
         if (far) {
-            handler.removeCallbacks(arrivalsLoaded);
+            handler.removeCallbacks(liveTimeout);
             Loading.stopPulse(binding.layoutLoading);
             binding.layoutLoading.setVisibility(View.GONE);
             binding.layoutContent.setVisibility(View.GONE);
@@ -203,7 +218,6 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
     }
 
     // 07 화면 편집 (실시간 응답): 기준 시각과 도착 정보
-    // TODO - api연결 구현: 응답의 도착 카드·도착 예정 목록·승차 정류장을 여기서 채운다
     private void applyArrivals(@NonNull LocalTime updatedAt) {
         hasContent = true;
         lastUpdated = updatedAt;
@@ -219,34 +233,124 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
     // 07-L: 처음엔 스켈레톤 + "실시간 도착 정보 불러오는 중…".
     // 1분 갱신은 보이는 값을 지우지 않고 뒤에서 바꾼다 (로딩 표시 규칙 "다시 불러올 때")
     private void loadArrivals() {
-        handler.removeCallbacks(arrivalsLoaded);
+        handler.removeCallbacks(liveTimeout);
         if (!hasContent) {
             binding.layoutOffline.setVisibility(View.GONE);
             binding.scrollContent.setVisibility(View.VISIBLE);
             binding.layoutLoading.setVisibility(View.VISIBLE);
             Loading.pulse(binding.layoutLoading);
         }
-        // TODO - api연결 구현: 실시간 버스 도착 응답 대신 3초 대기
-        handler.postDelayed(arrivalsLoaded, Loading.FAKE_DELAY_MS);
+        LiveDeparture.Snapshot s = liveForThis();
+        if (s == null || s.target == null || isStale(s)) {
+            // 서비스가 아직 안 돌고 있으면 깨운다 (화면이 보이는 중이라 시작할 수 있다)
+            MyService.start(this);
+            handler.postDelayed(liveTimeout, LIVE_TIMEOUT_MS);
+        }
+        renderLive();
     }
 
-    private final Runnable arrivalsLoaded = () -> {
+    // 시간 안에 결과가 없으면: 보여주던 값이 있으면 배너, 없으면 오류 화면
+    // shortcut: 원인(네트워크·위치 권한·GPS)을 구분하지 않고 같은 오류 화면을 쓴다
+    private final Runnable liveTimeout = () -> {
         if (binding == null || mode != Mode.REALTIME) return;
-        // TODO - api연결 구현: 실제 응답 실패(10초 초과·5xx)도 오류로 처리
-        if (!Network.get(this).isOnline()) {
-            if (hasContent) {
-                binding.networkBanner.tvBanner.setText(
-                        getString(R.string.network_unstable, lastUpdated.format(TIME_FORMAT)));
-                binding.networkBanner.getRoot().setVisibility(View.VISIBLE);
-            } else {
-                Loading.stopPulse(binding.layoutLoading);
-                binding.scrollContent.setVisibility(View.GONE);
-                binding.layoutOffline.setVisibility(View.VISIBLE);
-            }
-            return;
+        if (hasContent) {
+            showStaleBanner();
+        } else {
+            Loading.stopPulse(binding.layoutLoading);
+            binding.scrollContent.setVisibility(View.GONE);
+            binding.layoutOffline.setVisibility(View.VISIBLE);
         }
-        applyArrivals(LocalTime.now());
     };
+
+    @Nullable
+    private LiveDeparture.Snapshot liveForThis() {
+        LiveDeparture.Snapshot s = live;
+        return s != null && key != null && s.eventId.equals(key.encode()) ? s : null;
+    }
+
+    private static boolean isStale(@NonNull LiveDeparture.Snapshot s) {
+        return System.currentTimeMillis() - s.updatedAtMillis > STALE_MS;
+    }
+
+    private void showStaleBanner() {
+        binding.networkBanner.tvBanner.setText(
+                getString(R.string.network_unstable, lastUpdated.format(TIME_FORMAT)));
+        binding.networkBanner.getRoot().setVisibility(View.VISIBLE);
+    }
+
+    // 07 화면 편집 (실시간 결과): 타야 할 차 카드, 도착 예정 목록, 승차 정보
+    private void renderLive() {
+        if (binding == null || mode != Mode.REALTIME) return;
+        LiveDeparture.Snapshot s = liveForThis();
+        if (s == null || s.target == null) return;   // 아직 결과 없음 (시간 초과는 liveTimeout)
+        handler.removeCallbacks(liveTimeout);
+        long now = System.currentTimeMillis();
+        LiveDeparture.Bus target = s.target;
+
+        binding.tvTargetLine.setText(target.line);
+        binding.tvTargetStop.setText(s.boardStop);
+        binding.tvTargetEta.setText(getString(R.string.realtime_minutes_after, minutesUntil(target.arriveAtMillis, now)));
+        LiveDeparture.Bus next = null;
+        for (LiveDeparture.Bus bus : s.upcoming) {
+            if (bus.arriveAtMillis > target.arriveAtMillis) {
+                next = bus;
+                break;
+            }
+        }
+        if (s.late) {
+            binding.tvTargetSummary.setText(R.string.realtime_late);
+        } else if (next != null) {
+            binding.tvTargetSummary.setText(getString(R.string.realtime_next_bus, label(next),
+                    minutesUntil(next.arriveAtMillis, now)));
+        } else {
+            binding.tvTargetSummary.setText(R.string.realtime_no_next_bus);
+        }
+
+        View[] rows = {binding.rowBus1, binding.rowBus2, binding.rowBus3};
+        View[] dividers = {null, binding.dividerBus2, binding.dividerBus3};
+        TextView[] names = {binding.tvBus1Name, binding.tvBus2Name, binding.tvBus3Name};
+        TextView[] metas = {binding.tvBus1Meta, binding.tvBus2Meta, binding.tvBus3Meta};
+        TextView[] etas = {binding.tvBus1Eta, binding.tvBus2Eta, binding.tvBus3Eta};
+        for (int i = 0; i < rows.length; i++) {
+            boolean shown = i < s.upcoming.size();
+            rows[i].setVisibility(shown ? View.VISIBLE : View.GONE);
+            if (dividers[i] != null) dividers[i].setVisibility(shown ? View.VISIBLE : View.GONE);
+            if (!shown) continue;
+            LiveDeparture.Bus bus = s.upcoming.get(i);
+            names[i].setText(label(bus));
+            String tag = bus.line.equals(target.line) && bus.arriveAtMillis == target.arriveAtMillis
+                    ? getString(R.string.realtime_target_bus)
+                    : i == 0 ? getString(R.string.realtime_first_bus) : null;
+            String meta = bus.position == null ? tag : tag == null ? bus.position : bus.position + " · " + tag;
+            metas[i].setText(meta);
+            metas[i].setVisibility(meta == null ? View.GONE : View.VISIBLE);
+            etas[i].setText(getString(R.string.realtime_minutes_after, minutesUntil(bus.arriveAtMillis, now)));
+        }
+
+        binding.tvStop.setText(s.boardStop);
+        binding.tvWalk.setText(s.walkMillis >= 0
+                ? getString(R.string.realtime_walk_minutes, (int) ((s.walkMillis + 59_999) / 60_000))
+                : getString(R.string.realtime_unknown));
+        binding.tvBuses.setText(s.lines != null ? s.lines : label(target));
+        binding.tvDeparture.setText(toLocalTime(s.departAtMillis).format(TIME_FORMAT));
+
+        applyArrivals(toLocalTime(s.updatedAtMillis));
+        if (isStale(s)) showStaleBanner();
+    }
+
+    @NonNull
+    private String label(@NonNull LiveDeparture.Bus bus) {
+        return bus.subway ? bus.line : getString(R.string.realtime_bus_line, bus.line);
+    }
+
+    private static int minutesUntil(long at, long now) {
+        return (int) Math.max(0, (at - now + 59_999) / 60_000);
+    }
+
+    @NonNull
+    private static LocalTime toLocalTime(long millis) {
+        return LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault()).toLocalTime();
+    }
 
     @NonNull
     private String formatDay(@NonNull LocalDate date) {
@@ -260,7 +364,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        handler.removeCallbacks(arrivalsLoaded);
+        handler.removeCallbacks(liveTimeout);
         if (binding != null) Loading.stopPulse(binding.layoutLoading);
     }
 }

@@ -81,12 +81,14 @@ final class RealtimeDeparturePlanner {
             }
             List<EventItinerary.Ride> rides = new ArrayList<>();
             boolean[] boardNow = {false};
-            Long departure = latestDeparture(route, rows, now, arriveBy, rides, boardNow);
+            FirstStop firstStop = new FirstStop();
+            Long departure = latestDeparture(route, rows, now, arriveBy, rides, boardNow, firstStop);
             if (departure != null && departure == Long.MIN_VALUE) continue;
             allBlocked = false;
             if (departure == null) continue;
             long departAt = departure;
-            EventItinerary itinerary = new EventItinerary(route, arrivalAt(route, rides), rides);
+            EventItinerary itinerary = new EventItinerary(route, arrivalAt(route, rides), rides,
+                    firstStop.arrivals, firstStop.walkMillis);
             CheckerThread.Plan candidate = new CheckerThread.Plan(event.id, event.title, event.start,
                     departAt, true, null, result.alternatives, itinerary);
             if (signature(route).equals(preferredRoute)) {
@@ -99,6 +101,12 @@ final class RealtimeDeparturePlanner {
             }
         }
         return new Selection(best, allBlocked, bestBoardNow);
+    }
+
+    // latestDeparture가 채우는 첫 정류장 정보 (화면 표시용)
+    private static final class FirstStop {
+        List<RealtimeTransitApi.Arrival> arrivals = new ArrayList<>();
+        long walkMillis = -1L;
     }
 
     // 탈것 구간의 종류·노선·탑승 정류장으로 같은 경로인지 구분한다
@@ -130,11 +138,11 @@ final class RealtimeDeparturePlanner {
     // null이면 실시간 정보 부족, MIN_VALUE이면 확인한 차량 조합으로는 제시간 도착 불가.
     static Long latestDeparture(RouteResult route, List<List<RealtimeTransitApi.Arrival>> rows,
             long now, long arriveBy) {
-        return latestDeparture(route, rows, now, arriveBy, new ArrayList<>(), new boolean[1]);
+        return latestDeparture(route, rows, now, arriveBy, new ArrayList<>(), new boolean[1], new FirstStop());
     }
 
     private static Long latestDeparture(RouteResult route, List<List<RealtimeTransitApi.Arrival>> rows,
-            long now, long arriveBy, List<EventItinerary.Ride> rides, boolean[] boardNow) {
+            long now, long arriveBy, List<EventItinerary.Ride> rides, boolean[] boardNow, FirstStop firstStop) {
         List<RouteResult.Segment> segments = route.getSegments();
         int firstRide = -1;
         long walkBeforeRide = 0;
@@ -178,6 +186,13 @@ final class RealtimeDeparturePlanner {
                         times.add(at);
                         byTime.putIfAbsent(at, row);
                     }
+                }
+                TreeSet<Long> soon = new TreeSet<>();
+                for (long at : times) if (at >= now) soon.add(at);
+                firstStop.walkMillis = walkBeforeRide * 1000L;
+                for (long at : soon) {
+                    if (firstStop.arrivals.size() == 3) break;
+                    firstStop.arrivals.add(byTime.get(at));
                 }
                 Long board = firstBoarding(times, now + walkBeforeRide * 1000L + STOP_SLACK, latest);
                 if (board == null) {
