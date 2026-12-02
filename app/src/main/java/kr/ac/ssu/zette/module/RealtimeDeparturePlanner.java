@@ -22,15 +22,22 @@ final class RealtimeDeparturePlanner {
     private static final long MAX_FORECAST = TimeUnit.MINUTES.toMillis(30);
     private static final long MAX_HEADWAY = TimeUnit.MINUTES.toMillis(30);
     private static final TimeZone SEOUL = TimeZone.getTimeZone("Asia/Seoul");
+    // 첫 정류장에 버스보다 먼저 도착해 둘 여유
+    static final long STOP_SLACK = TimeUnit.MINUTES.toMillis(3);
+    // firstBoarding: 다음 버스(B)로도 늦지 않으니 더 기다린다
+    static final long WAIT = Long.MAX_VALUE;
     private final RealtimeTransitApi api;
 
     static final class Selection {
         final CheckerThread.Plan plan;
         final boolean allRoutesBlocked;
+        // 당장 오는 버스(A)를 타야 하는 때 (다음 버스로는 늦음)
+        final boolean boardNow;
 
-        Selection(CheckerThread.Plan plan, boolean allRoutesBlocked) {
+        Selection(CheckerThread.Plan plan, boolean allRoutesBlocked, boolean boardNow) {
             this.plan = plan;
             this.allRoutesBlocked = allRoutesBlocked;
+            this.boardNow = boardNow;
         }
     }
 
@@ -38,8 +45,9 @@ final class RealtimeDeparturePlanner {
         this.api = api;
     }
 
+    // preferredRoute: 이전에 고른 경로 signature. 아직 탈 수 있으면 그 경로를 유지한다.
     Selection select(CheckerThread.Event event, CheckerThread.RouteResult result,
-            long deadline) throws InterruptedException {
+            long deadline, String preferredRoute) throws InterruptedException {
         List<RouteResult> routes = new ArrayList<>();
         routes.add(result.primaryRoute);
         routes.addAll(result.alternatives);
@@ -63,6 +71,7 @@ final class RealtimeDeparturePlanner {
         long now = System.currentTimeMillis();
         long arriveBy = event.start - event.bufferMillis;
         CheckerThread.Plan best = null;
+        boolean bestBoardNow = false;
         boolean allBlocked = true;
         for (RouteResult route : routes) {
             List<RouteResult.Segment> segments = route.getSegments();
@@ -71,7 +80,8 @@ final class RealtimeDeparturePlanner {
                 rows.add(queries.get(segment).getNow(Collections.emptyList()));
             }
             List<EventItinerary.Ride> rides = new ArrayList<>();
-            Long departure = latestDeparture(route, rows, now, arriveBy, rides);
+            boolean[] boardNow = {false};
+            Long departure = latestDeparture(route, rows, now, arriveBy, rides, boardNow);
             if (departure != null && departure == Long.MIN_VALUE) continue;
             allBlocked = false;
             if (departure == null) continue;
@@ -79,29 +89,67 @@ final class RealtimeDeparturePlanner {
             EventItinerary itinerary = new EventItinerary(route, arrivalAt(route, rides), rides);
             CheckerThread.Plan candidate = new CheckerThread.Plan(event.id, event.title, event.start,
                     departAt, true, null, result.alternatives, itinerary);
+            if (signature(route).equals(preferredRoute)) {
+                return new Selection(candidate, false, boardNow[0]);
+            }
             if (best == null || departAt > best.departAtMillis
                     || departAt == best.departAtMillis && itinerary.arrivalAt < best.itinerary.arrivalAt) {
                 best = candidate;
+                bestBoardNow = boardNow[0];
             }
         }
-        return new Selection(best, allBlocked);
+        return new Selection(best, allBlocked, bestBoardNow);
+    }
+
+    // 탈것 구간의 종류·노선·탑승 정류장으로 같은 경로인지 구분한다
+    static String signature(RouteResult route) {
+        StringBuilder key = new StringBuilder();
+        for (RouteResult.Segment segment : route.getSegments()) {
+            if ("WALKING".equals(segment.type)) continue;
+            key.append(segment.type).append(segment.lineNames).append(segment.boardStopName).append('|');
+        }
+        return key.toString();
+    }
+
+    /**
+     * 첫 탑승: 탈 수 있는 버스(catchFrom 이후) 중 먼저 오는 두 대 A, B를 비교한다.
+     * A 시각 = 지금 A를 타야 함(B로는 늦거나 B 정보 없음), WAIT = B로도 늦지 않음,
+     * MIN_VALUE = A로도 늦음, null = 탈 수 있는 버스 정보 없음.
+     */
+    static Long firstBoarding(List<Long> arrivals, long catchFrom, long latestBoard) {
+        List<Long> catchable = new ArrayList<>();
+        for (Long at : arrivals) if (at >= catchFrom) catchable.add(at);
+        Collections.sort(catchable);
+        if (catchable.isEmpty()) return null;
+        long a = catchable.get(0);
+        if (a > latestBoard) return Long.MIN_VALUE;
+        if (catchable.size() > 1 && catchable.get(1) <= latestBoard) return WAIT;
+        return a;
     }
 
     // null이면 실시간 정보 부족, MIN_VALUE이면 확인한 차량 조합으로는 제시간 도착 불가.
     static Long latestDeparture(RouteResult route, List<List<RealtimeTransitApi.Arrival>> rows,
             long now, long arriveBy) {
-        return latestDeparture(route, rows, now, arriveBy, new ArrayList<>());
+        return latestDeparture(route, rows, now, arriveBy, new ArrayList<>(), new boolean[1]);
     }
 
     private static Long latestDeparture(RouteResult route, List<List<RealtimeTransitApi.Arrival>> rows,
-            long now, long arriveBy, List<EventItinerary.Ride> rides) {
+            long now, long arriveBy, List<EventItinerary.Ride> rides, boolean[] boardNow) {
         List<RouteResult.Segment> segments = route.getSegments();
+        int firstRide = -1;
+        long walkBeforeRide = 0;
+        for (int i = 0; i < segments.size() && firstRide < 0; i++) {
+            if ("WALKING".equals(segments.get(i).type)) walkBeforeRide += segments.get(i).durationSec;
+            else firstRide = i;
+        }
         long outerWalkSeconds = route.totalTimeSec;
         for (RouteResult.Segment segment : segments) outerWalkSeconds -= segment.durationSec;
         long initialWalk = Math.min(Math.max(0L, outerWalkSeconds), Math.max(0L, route.walkToFirstStopSec));
         long latest = arriveBy - Math.max(0L, outerWalkSeconds - initialWalk) * 1000L;
+        walkBeforeRide += initialWalk;
         boolean unknown = false;
         boolean hasRide = false;
+        long stopSlack = 0;
         for (int i = segments.size() - 1; i >= 0; i--) {
             RouteResult.Segment segment = segments.get(i);
             latest -= segment.durationSec * 1000L;
@@ -117,6 +165,38 @@ final class RealtimeDeparturePlanner {
             }
             if (groups.isEmpty()) {
                 unknown = true;
+                continue;
+            }
+            if (i == firstRide) {
+                // 노선 구분 없이 먼저 오는 순서로 A, B를 정한다
+                List<Long> times = new ArrayList<>();
+                Map<Long, RealtimeTransitApi.Arrival> byTime = new HashMap<>();
+                for (List<RealtimeTransitApi.Arrival> group : groups.values()) {
+                    for (RealtimeTransitApi.Arrival row : group) {
+                        if (row.etaSeconds == null) continue;
+                        long at = row.fetchedAtMillis + row.etaSeconds * 1000L;
+                        times.add(at);
+                        byTime.putIfAbsent(at, row);
+                    }
+                }
+                Long board = firstBoarding(times, now + walkBeforeRide * 1000L + STOP_SLACK, latest);
+                if (board == null) {
+                    unknown = true;
+                    continue;
+                }
+                if (board == Long.MIN_VALUE) return Long.MIN_VALUE;
+                boardNow[0] = board != WAIT;
+                if (board == WAIT) {
+                    // 화면 표시용: 늦지 않는 가장 늦은 확인된 버스
+                    board = Long.MIN_VALUE;
+                    for (long at : times) if (at <= latest && at > board) board = at;
+                }
+                RealtimeTransitApi.Arrival row = byTime.get(board);
+                String line = row.mode == RealtimeTransitApi.Mode.BUS ? row.busRouteName
+                        : row.lineId.substring(3) + "호선";
+                rides.add(new EventItinerary.Ride(segment, line, board, board, false));
+                latest = board;
+                stopSlack = STOP_SLACK;
                 continue;
             }
             long chosen = Long.MIN_VALUE;
@@ -138,7 +218,7 @@ final class RealtimeDeparturePlanner {
                 rides.add(toRide(segment, chosen, chosenGroup));
             }
         }
-        long departure = latest - initialWalk * 1000L;
+        long departure = latest - initialWalk * 1000L - stopSlack;
         if (departure < now) return Long.MIN_VALUE;
         if (unknown || !hasRide) return null;
         Collections.reverse(rides);
