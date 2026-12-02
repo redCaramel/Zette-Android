@@ -9,7 +9,6 @@ import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** 한 일정의 출발 계획을 다시 계산하고 알림을 한 번 보낸다. 알림·출발이 끝나면 스레드도 끝난다. */
@@ -28,14 +27,12 @@ public final class CallerThread extends Thread {
     private final GpsReader gpsReader;
     private final CheckerThread.RouteSource routes;
     private final RealtimeDeparturePlanner realtimePlanner;
-    private final BiConsumer<CheckerThread.Plan, Long> notifiedPlan;
     private final Consumer<CallerThread> onFinished;
     private final Object refreshLock = new Object();
 
     private boolean refreshRequested;
     private CheckerThread.Event event;
     private CheckerThread.Plan plan;
-    private volatile CheckerThread.Plan publishedPlan;
     private boolean noOnTimeRoute;
     // plan이 실시간 도착 정보로 계산됐는지, 그중 당장 오는 버스를 타야 하는지
     private boolean live;
@@ -47,21 +44,15 @@ public final class CallerThread extends Thread {
 
     CallerThread(Context context, GpsReader gpsReader, CheckerThread.RouteSource routes,
             CheckerThread.Event event, CheckerThread.Plan plan, RealtimeTransitApi realtime,
-            BiConsumer<CheckerThread.Plan, Long> notifiedPlan, Consumer<CallerThread> onFinished) {
+            Consumer<CallerThread> onFinished) {
         super("departure-" + event.id);
         this.context = context.getApplicationContext();
         this.gpsReader = gpsReader;
         this.routes = routes;
         this.realtimePlanner = realtime == null ? null : new RealtimeDeparturePlanner(realtime);
-        this.notifiedPlan = notifiedPlan;
         this.onFinished = onFinished;
         this.event = event;
         this.plan = plan;
-        this.publishedPlan = plan;
-    }
-
-    CheckerThread.Plan currentPlan() {
-        return publishedPlan;
     }
 
     void requestRefresh() {
@@ -91,7 +82,6 @@ public final class CallerThread extends Thread {
                 if (updated.start != event.start || !Objects.equals(updated.destination, event.destination)
                         || updated.destLng != event.destLng || updated.destLat != event.destLat) {
                     plan = null;
-                    publishedPlan = null;
                     noOnTimeRoute = false;
                     live = false;
                     boardNow = false;
@@ -112,7 +102,6 @@ public final class CallerThread extends Thread {
                             continue;
                         }
                         sent = !live && notifyIfDue(now);
-                        publishedPlan = sent || noOnTimeRoute ? null : plan;
                     }
                     if (sent) continue;
                 }
@@ -133,7 +122,6 @@ public final class CallerThread extends Thread {
                     } else {
                         sent = notifyIfDue(now);
                     }
-                    publishedPlan = sent || noOnTimeRoute ? null : plan;
                 }
                 long nextCheck = checkStartedAt + checkDelay(plan, checkStartedAt);
                 if (!live && plan != null && plan.departAtMillis > now) {
@@ -238,7 +226,6 @@ public final class CallerThread extends Thread {
         String occurrence = plan.occurrenceId();
         String title = event.title == null ? "출발 알림" : event.title;
         if (!DepartureNotifier.show(context, occurrence, title, message(now), silent)) return false;
-        if (!noOnTimeRoute) notifiedPlan.accept(plan, now);
         sentPlan = plan;
         if (!silent) markNotified(context, occurrence, event.start);
         return true;
@@ -271,6 +258,10 @@ public final class CallerThread extends Thread {
 
     private static long minutes(long millis) {
         return (millis + MINUTE - 1L) / MINUTE;
+    }
+
+    static void clearNotified(Context context) {
+        prefs(context).edit().clear().apply();
     }
 
     private static SharedPreferences prefs(Context context) {

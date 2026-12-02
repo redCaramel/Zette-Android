@@ -1,6 +1,7 @@
 package kr.ac.ssu.zette.ui.activity;
 
 import android.annotation.SuppressLint;
+import android.location.Location;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -10,6 +11,7 @@ import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.TextAppearanceSpan;
+import android.util.Log;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Toast;
@@ -36,7 +38,7 @@ import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -47,8 +49,14 @@ import kr.ac.ssu.zette.data.local.Settings;
 import kr.ac.ssu.zette.data.local.SettingsStore;
 import kr.ac.ssu.zette.data.local.ZetteData;
 import kr.ac.ssu.zette.databinding.ActivityNewScheduleBinding;
+import kr.ac.ssu.zette.dto.ComputedRoute;
 import kr.ac.ssu.zette.dto.Place;
 import kr.ac.ssu.zette.dto.Schedule;
+import kr.ac.ssu.zette.module.GpsReader;
+import kr.ac.ssu.zette.route.KakaoRouteRepository;
+import kr.ac.ssu.zette.route.RouteCallback;
+import kr.ac.ssu.zette.route.RouteResult;
+import kr.ac.ssu.zette.route.model.PlaceSearchResponse;
 import kr.ac.ssu.zette.ui.BufferDialogs;
 import kr.ac.ssu.zette.ui.Loading;
 import kr.ac.ssu.zette.ui.Network;
@@ -56,12 +64,10 @@ import kr.ac.ssu.zette.ui.adapter.PlaceSearchAdapter;
 
 public class NewScheduleActivity extends AppCompatActivity {
 
-    private static final boolean DEBUG_IS_NONSUPPORT = false;
-
-    // TODO - api연결 구현: 장소 검색 응답 대신 3초 대기
-    private static final long SEARCH_DELAY_MS = Loading.FAKE_DELAY_MS;
+    private static final String TAG = "destination";   // 장소 검색·예상 경로 로그
+    private static final long SEARCH_DELAY_MS = 300;      // 입력이 멈춘 뒤 검색할 때까지
+    private static final long LOCATION_TIMEOUT_MS = 5_000;
     private static final int MAX_SEARCH_RESULTS = 3;
-    private static final int SAMPLE_TRAVEL_MINUTES = 40;
 
     private static final String TAG_DATE_PICKER = "date_picker";
     private static final String TAG_TIME_PICKER = "time_picker";
@@ -71,20 +77,22 @@ public class NewScheduleActivity extends AppCompatActivity {
     private static final DateTimeFormatter TIME_FORMAT =
             DateTimeFormatter.ofPattern("a h:mm", Locale.KOREAN);
 
-    // TODO - 샘플 데이터 삭제, 경로검색 로직 연결
-    private static final List<Place> SAMPLE_PLACES = Arrays.asList(
-            new Place("sample-1", "강남역 2번 출구", "서울 강남구 강남대로 지하 396", 37.4979, 127.0276, 50),
-            new Place("sample-2", "강남역 11번 출구", "서울 서초구 서초동 1317-23", 37.4972, 127.0266, 120),
-            new Place("sample-3", "강남역 지하쇼핑센터", "서울 강남구 역삼동 858", 37.4985, 127.0281, 210),
-            new Place("sample-4", "강남역 10번 출구", "서울 강남구 역삼동 821", 37.4990, 127.0289, 350)
-    );
-
     protected ActivityNewScheduleBinding binding;
     private PlaceSearchAdapter searchAdapter;
     private final Handler searchHandler = new Handler(Looper.getMainLooper());
     @Nullable
     private Runnable pendingSearch;
-    private final Runnable estimatedRouteLoaded = () -> setEstimatedRoute(SAMPLE_TRAVEL_MINUTES);
+    private final KakaoRouteRepository routes = new KakaoRouteRepository();
+    // 출발지 (지금 위치). 장소 검색 정렬과 예상 소요 시간에 쓴다
+    @Nullable
+    private Location here;
+    private boolean locating;
+    // 늦게 온 응답을 버리기 위한 요청 번호
+    private int searchRequest;
+    private int estimateRequest;
+    // 예상 경로 카드에 보여준 소요 시간. 저장할 때 일정의 계산 결과로 같이 넣는다
+    @Nullable
+    private Integer estimatedMinutes;
 
     protected LocalDate date;
     protected LocalTime arrivalTime;
@@ -114,7 +122,8 @@ public class NewScheduleActivity extends AppCompatActivity {
         setupDateTime();
         setupPlaceSearch();
         setupRouteSettings();
-        setupNonSupportBand();
+        renderNonSupport(false);
+        readLocation();
 
         onSetupMode();
         binding.btnSave.setOnClickListener(v -> save());
@@ -155,7 +164,23 @@ public class NewScheduleActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         cancelPendingSearch();
-        searchHandler.removeCallbacks(estimatedRouteLoaded);
+        estimateRequest++;
+    }
+
+    // 지금 위치를 한 번 읽는다 (권한·GPS 가 없으면 위치 없이 검색하고 예상 시간은 숨긴다)
+    private void readLocation() {
+        locating = true;
+        GpsReader gps = new GpsReader(this);
+        new Thread(() -> {
+            GpsReader.Result result = gps.read(LOCATION_TIMEOUT_MS);
+            Log.d(TAG, "현재 위치 " + (result.isSuccess() ? "읽음" : "실패 (코드 " + result.code + ")"));
+            searchHandler.post(() -> {
+                if (isDestroyed()) return;
+                locating = false;
+                here = result.location;
+                if (selectedPlace != null && estimatedMinutes == null) loadEstimatedRoute();
+            });
+        }, "new-schedule-location").start();
     }
 
     private void setupDateTime() {
@@ -282,22 +307,61 @@ public class NewScheduleActivity extends AppCompatActivity {
 
         pendingSearch = () -> {
             pendingSearch = null;
-            List<Place> results = searchPlaces(query);
-            searchAdapter.submitList(results);
-            binding.layoutSearchLoading.setVisibility(View.GONE);
-            Loading.stopPulse(binding.layoutSearchLoading);
-            binding.rvSearchResults.setVisibility(View.VISIBLE);
+            int request = ++searchRequest;
+            Location origin = here;
+            Log.d(TAG, "장소 검색 요청 #" + request + " \"" + query + "\" (현재 위치 " + (origin != null ? "있음" : "없음") + ")");
+            routes.searchPlace(query, origin == null ? null : origin.getLongitude(),
+                    origin == null ? null : origin.getLatitude(), new KakaoRouteRepository.PlaceCallback() {
+                        @Override
+                        public void onSuccess(PlaceSearchResponse result) {
+                            Log.d(TAG, "장소 검색 응답 #" + request + ": "
+                                    + (result.documents == null ? "documents 없음" : result.documents.size() + "건"));
+                            showSearchResults(request, toPlaces(result));
+                        }
+
+                        @Override
+                        public void onError(String message) {
+                            Log.w(TAG, "장소 검색 실패 #" + request + ": " + message);
+                            showSearchResults(request, Collections.emptyList());
+                        }
+                    });
         };
         searchHandler.postDelayed(pendingSearch, SEARCH_DELAY_MS);
     }
 
+    private void showSearchResults(int request, @NonNull List<Place> results) {
+        if (isDestroyed() || request != searchRequest) {   // 그 사이 검색어가 바뀜
+            Log.d(TAG, "장소 검색 결과 버림 #" + request + " (최신 #" + searchRequest + ")");
+            return;
+        }
+        Log.d(TAG, "장소 검색 결과 표시 #" + request + ": " + results.size() + "건");
+        searchAdapter.submitList(results);
+        binding.layoutSearchLoading.setVisibility(View.GONE);
+        Loading.stopPulse(binding.layoutSearchLoading);
+        binding.rvSearchResults.setVisibility(View.VISIBLE);
+    }
+
     @NonNull
-    private List<Place> searchPlaces(@NonNull String query) {
-        // TODO - 경로 검색 로직 추가
-        return SAMPLE_PLACES.subList(0, Math.min(MAX_SEARCH_RESULTS, SAMPLE_PLACES.size()));
+    private static List<Place> toPlaces(@NonNull PlaceSearchResponse response) {
+        List<Place> places = new ArrayList<>();
+        if (response.documents == null) return places;
+        for (PlaceSearchResponse.Document d : response.documents) {
+            if (places.size() == MAX_SEARCH_RESULTS) break;
+            try {
+                String address = d.road_address_name == null || d.road_address_name.isEmpty()
+                        ? d.address_name : d.road_address_name;
+                Integer distance = d.distance == null || d.distance.isEmpty() ? null : Integer.valueOf(d.distance);
+                places.add(new Place(d.id, d.place_name, address, d.lat(), d.lng(), distance));
+                Log.d(TAG, "  " + d.place_name + " | " + address + " | " + distance + "m");
+            } catch (RuntimeException e) {
+                Log.w(TAG, "좌표가 잘못된 장소를 건너뜁니다: " + d.id);
+            }
+        }
+        return places;
     }
 
     private void cancelPendingSearch() {
+        searchRequest++;
         if (pendingSearch != null) {
             searchHandler.removeCallbacks(pendingSearch);
             pendingSearch = null;
@@ -306,6 +370,7 @@ public class NewScheduleActivity extends AppCompatActivity {
     }
 
     private void selectPlace(@NonNull Place place) {
+        Log.d(TAG, "장소 선택: " + place.name + " (" + place.lat + ", " + place.lng + ")");
         selectedPlace = place;
         searchAdapter.setSelectedPlaceId(place.id);
         renderSelectedPlace();
@@ -443,6 +508,7 @@ public class NewScheduleActivity extends AppCompatActivity {
 
         Schedule schedule = new Schedule(0, name, date, arrivalTime, place,
                 getSelectedRouteType(), getSelectedArrivalBuffer());
+        schedule.computed = computedFor(estimatedMinutes);
 
         binding.btnSave.setEnabled(false);
         ZetteData.get(this).schedules.addSchedule(schedule, key -> {
@@ -460,9 +526,30 @@ public class NewScheduleActivity extends AppCompatActivity {
         return appliedBuffer;
     }
 
-    private void setupNonSupportBand() {
-        binding.layoutNonsupportBand.setVisibility(DEBUG_IS_NONSUPPORT ? View.VISIBLE : View.GONE);
-        binding.tvEstimatedLabel.setText(DEBUG_IS_NONSUPPORT
+    // 저장할 계산 결과: 소요 시간과, 지금 폼의 도착 시각·여유로 거꾸로 잡은 예상 출발 시각
+    // 실제 출발 시각은 출발 추적 서비스가 다시 계산해 덮어쓴다
+    @Nullable
+    protected ComputedRoute computedFor(@Nullable Integer travelMinutes) {
+        if (travelMinutes == null) return null;
+        LocalDateTime departure = LocalDateTime.of(date, arrivalTime)
+                .minusMinutes(getSelectedArrivalBuffer() + travelMinutes);
+        return new ComputedRoute(departure, travelMinutes, null, LocalDateTime.now());
+    }
+
+    @Nullable
+    protected Integer getEstimatedMinutes() {
+        return estimatedMinutes;
+    }
+
+    // 실시간 도착 API 가 서울 버스·지하철이라 서울 장소만 지원으로 본다
+    // shortcut: 실제로는 첫 승차 정류장이 서울이어야 한다. 출발지는 그날 위치라 목적지 주소로 판정. 지원 지역 API 가 생기면 교체
+    static boolean supportsRealtime(@NonNull Place place) {
+        return place.address != null && place.address.startsWith("서울");
+    }
+
+    private void renderNonSupport(boolean nonSupport) {
+        binding.layoutNonsupportBand.setVisibility(nonSupport ? View.VISIBLE : View.GONE);
+        binding.tvEstimatedLabel.setText(nonSupport
                 ? R.string.new_schedule_estimate_label_reference
                 : R.string.new_schedule_estimate_label);
     }
@@ -480,18 +567,47 @@ public class NewScheduleActivity extends AppCompatActivity {
         if (!online) hideKeyboard();
     }
 
-    // 예상 경로 카드에 "불러오는 중…"을 띄우고 소요 시간을 받아온다
+    // 예상 경로 카드에 "불러오는 중…"을 띄우고 지금 위치 → 장소 소요 시간을 받아온다
     protected void loadEstimatedRoute() {
-        searchHandler.removeCallbacks(estimatedRouteLoaded);
+        int request = ++estimateRequest;
+        estimatedMinutes = null;
+        Place place = selectedPlace;
+        if (place == null) return;
+        boolean supported = supportsRealtime(place);
+        Log.d(TAG, "실시간 도착 지원: " + (supported ? "예" : "아니오") + " (주소 " + place.address + ")");
+        renderNonSupport(!supported);
         binding.tvEstimatedValue.setVisibility(View.GONE);
         binding.layoutEstimatedLoading.getRoot().setVisibility(View.VISIBLE);
         binding.cardEstimatedRoute.setVisibility(View.VISIBLE);
-        // TODO - api연결 구현: 경로 계산 응답 대신 3초 뒤 샘플 소요 시간
-        searchHandler.postDelayed(estimatedRouteLoaded, Loading.FAKE_DELAY_MS);
+        Location origin = here;
+        if (origin == null) {
+            Log.d(TAG, "예상 경로 대기: 현재 위치 " + (locating ? "읽는 중" : "없음, 카드 숨김"));
+            if (!locating) setEstimatedRoute(null);   // 위치를 못 읽음: 카드를 숨긴다
+            return;                                    // 읽는 중이면 readLocation 이 다시 부른다
+        }
+        Log.d(TAG, "예상 경로 요청 #" + request + " 출발 (" + origin.getLatitude() + ", " + origin.getLongitude()
+                + ") → " + place.name + " (" + place.lat + ", " + place.lng + ")");
+        routes.getTransitRoute(origin.getLongitude(), origin.getLatitude(), place.lng, place.lat,
+                new RouteCallback() {
+                    @Override
+                    public void onSuccess(RouteResult result) {
+                        if (isDestroyed() || request != estimateRequest) return;
+                        estimatedMinutes = (result.totalTimeSec + 59) / 60;
+                        Log.d(TAG, "예상 경로 응답 #" + request + ": " + estimatedMinutes + "분 · " + result);
+                        setEstimatedRoute(estimatedMinutes);
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (isDestroyed() || request != estimateRequest) return;
+                        // 경로 실패는 지원 지역과 무관하다 (출발 위치·네트워크 문제일 수 있음). 카드만 숨긴다
+                        Log.w(TAG, "예상 경로 실패 #" + request + ": " + message);
+                        setEstimatedRoute(null);
+                    }
+                });
     }
 
     public void setEstimatedRoute(@Nullable Integer travelMinutes) {
-        searchHandler.removeCallbacks(estimatedRouteLoaded);
         binding.layoutEstimatedLoading.getRoot().setVisibility(View.GONE);
         binding.tvEstimatedValue.setVisibility(View.VISIBLE);
         if (travelMinutes == null) {

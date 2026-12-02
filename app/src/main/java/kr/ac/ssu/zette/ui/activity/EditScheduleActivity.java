@@ -12,6 +12,8 @@ import androidx.lifecycle.Observer;
 import kr.ac.ssu.zette.R;
 import kr.ac.ssu.zette.data.local.ScheduleRepository;
 import kr.ac.ssu.zette.data.local.ZetteData;
+import kr.ac.ssu.zette.data.local.ZetteDatabase;
+import kr.ac.ssu.zette.dto.ComputedRoute;
 import kr.ac.ssu.zette.dto.Place;
 import kr.ac.ssu.zette.dto.Schedule;
 import kr.ac.ssu.zette.dto.ScheduleKey;
@@ -79,8 +81,17 @@ public class EditScheduleActivity extends NewScheduleActivity {
         Place place = requirePlace();
         if (place == null) return;
 
-        // 상태·알림·계산 결과 같은 나머지 값은 기존 일정 것을 그대로 둔다
+        // 새로 받은 소요 시간이 없으면, 장소가 같을 때만 기존 소요 시간으로 출발 시각을 다시 잡는다
+        Integer travel = getEstimatedMinutes();
+        boolean samePlace = original.place != null && original.place.lat == place.lat
+                && original.place.lng == place.lng;
+        if (travel == null && samePlace && original.computed != null) travel = original.computed.travelMinutes;
+        ComputedRoute computed = computedFor(travel);
+        if (computed == null) computed = new ComputedRoute();   // 이전 장소의 값은 버린다
+
+        // 상태·알림 같은 나머지 값은 기존 일정 것을 그대로 둔다
         Schedule edited = original;
+        edited.computed = computed;
         edited.name = name;
         edited.date = date;
         edited.arrivalTime = arrivalTime;
@@ -95,6 +106,10 @@ public class EditScheduleActivity extends NewScheduleActivity {
             finish();
         };
         if (key.isOccurrence()) {
+            // editOccurrence 는 계산 결과를 옮기지 않아 먼저 따로 쓴다 (같은 IO 스레드라 순서대로 실행)
+            ZetteData data = ZetteData.get(this);
+            ComputedRoute occurrenceComputed = computed;
+            ZetteDatabase.IO.execute(() -> data.scheduleSource().updateComputed(key, occurrenceComputed));
             repository.editOccurrence(key, edited, done);
         } else {
             repository.updateSchedule(edited, done);

@@ -150,21 +150,9 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     private final GpsReader gpsReader;
     private final RouteSource routes;
     private final Map<String, CallerThread> callers = new HashMap<>();
-    private final Map<String, NotifiedPlan> notifiedPlans = new ConcurrentHashMap<>();
-    private volatile Plan checkerPlan;
     private final RealtimeTransitApi realtime;
     private boolean closed;
     private volatile Runnable onCallerFinished;
-
-    private static final class NotifiedPlan {
-        final Plan plan;
-        final long sentAt;
-
-        NotifiedPlan(Plan plan, long sentAt) {
-            this.plan = plan;
-            this.sentAt = sentAt;
-        }
-    }
 
     // 기존 서비스에서 쓰는 위치·캘린더 조회용 생성자.
     public CheckerThread(Context context, GpsReader gpsReader) {
@@ -186,9 +174,6 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     public void run() {
         try {
             Event event = readEvent(context, System.currentTimeMillis(), null);
-            Plan previousEstimate = checkerPlan;
-            if (event == null || previousEstimate != null && (!previousEstimate.eventId.equals(event.id)
-                    || previousEstimate.appointmentMillis != event.start)) checkerPlan = null;
             if (event == null || hasCaller(event.id)
                     || (routes != null && CallerThread.wasNotified(context, event))) {
                 return;
@@ -213,7 +198,6 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             long resolvedAt = System.currentTimeMillis();
             if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {
                 Plan plan = selectCallerPlan(event, result, resolvedAt);
-                checkerPlan = plan;
                 saveComputed(context, event, plan, null, resolvedAt);
                 if (shouldStartCaller(plan, result, resolvedAt, event.bufferMillis)) {
                     startCaller(event, plan);
@@ -242,7 +226,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     private synchronized void startCaller(Event event, Plan plan) {
         if (closed || callers.containsKey(event.id)) return;
         CallerThread caller = new CallerThread(context, gpsReader, routes, event, plan, realtime,
-                this::saveNotifiedPlan, this::callerFinished);
+                this::callerFinished);
         callers.put(event.id, caller);
         caller.start();
     }
@@ -265,46 +249,9 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     }
 
     synchronized void refreshCallers() {
-        checkerPlan = null;
         for (CallerThread caller : callers.values()) {
             caller.requestRefresh();
         }
-    }
-
-    private void saveNotifiedPlan(Plan plan, long sentAt) {
-        if (plan.itinerary == null || plan.itinerary.arrivalAt <= sentAt) return;
-        notifiedPlans.put(plan.occurrenceId(), new NotifiedPlan(plan, sentAt));
-        notifiedPlans.entrySet().removeIf(entry -> entry.getValue().plan.itinerary.arrivalAt <= sentAt);
-    }
-
-    synchronized InfoThread.CurrentEventInfo currentEventInfo(long now) {
-        notifiedPlans.entrySet().removeIf(entry -> entry.getValue().plan.itinerary.arrivalAt <= now);
-        NotifiedPlan latest = null;
-        for (NotifiedPlan entry : notifiedPlans.values()) {
-            if (entry.plan.itinerary.arrivalAt > now && (latest == null || entry.sentAt > latest.sentAt)) {
-                latest = entry;
-            }
-        }
-        if (latest != null) return InfoThread.CurrentEventInfo.fromPlan(latest.plan, "notified", now);
-
-        Plan active = null;
-        boolean hasActiveCaller = false;
-        for (CallerThread caller : callers.values()) {
-            if (!caller.isAlive()) continue;
-            hasActiveCaller = true;
-            Plan candidate = caller.currentPlan();
-            if (candidate != null && candidate.appointmentMillis > now
-                    && (active == null || candidate.appointmentMillis < active.appointmentMillis)) {
-                active = candidate;
-            }
-        }
-        if (hasActiveCaller) return InfoThread.CurrentEventInfo.fromPlan(active, "caller", now);
-        Plan estimate = checkerPlan;
-        if (estimate != null && estimate.appointmentMillis > now
-                && (estimate.itinerary == null || estimate.itinerary.arrivalAt > now)) {
-            return InfoThread.CurrentEventInfo.fromPlan(estimate, "checker", now);
-        }
-        return InfoThread.CurrentEventInfo.fromPlan(null, null, now);
     }
 
     @Override

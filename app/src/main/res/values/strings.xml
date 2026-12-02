@@ -7,7 +7,6 @@
     <string name="home_hero_title">%1$s에\n%2$s%3$s 있어요!</string>
     <string name="home_left_hours_minutes">%1$d시간 %2$d분</string>
     <string name="home_left_minutes">%1$d분</string>
-    <string name="home_sample_left_time">1시간 20분</string>
     <string name="fab_new_schedule">새 일정</string>
     <string name="fab_new_routine">새 루틴</string>
 
@@ -226,7 +225,6 @@
     <string name="detail_edit">수정하기</string>
     <string name="detail_delete">삭제하기</string>
 
-    <string name="detail_sample_departure">오후 2:15</string>
     <string name="detail_sample_bus_number">472</string>
     <string name="detail_sample_arrival_in">8분 후</string>
 

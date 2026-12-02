@@ -21,6 +21,8 @@ import kr.ac.ssu.zette.data.local.Settings;
 import kr.ac.ssu.zette.data.local.SettingsStore;
 import kr.ac.ssu.zette.data.local.ZetteData;
 import kr.ac.ssu.zette.data.local.ZetteDatabase;
+import kr.ac.ssu.zette.module.DepartureAlarm;
+import kr.ac.ssu.zette.module.MyService;
 import kr.ac.ssu.zette.databinding.FragmentSettingBinding;
 import kr.ac.ssu.zette.dto.Schedule;
 import kr.ac.ssu.zette.ui.BufferDialogs;
@@ -74,8 +76,10 @@ public class SettingFragment extends Fragment {
     private void resetAll() {
         Context app = requireContext().getApplicationContext();
         ZetteData data = ZetteData.get(app);
+        MyService.reset(app);
         ZetteDatabase.IO.execute(() -> {
             data.resetAll();
+            DepartureAlarm.scheduleAsync(app);   // 남은 일정이 없으니 예약 알람이 모두 취소된다
             ZetteWidget.update(app);
             new Handler(Looper.getMainLooper()).post(() -> {
                 data.schedules.clearCache();

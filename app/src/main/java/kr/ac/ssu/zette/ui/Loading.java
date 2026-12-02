@@ -14,9 +14,6 @@ import androidx.annotation.Nullable;
 // 로딩 상태 공용 코드 (Figma Mobile Screens "로딩 표시 규칙", 02-L·04-L·06-L·07-L·12-L·14-L)
 public final class Loading {
 
-    // TODO - api연결 구현: 서버 응답이 없어 로딩을 3초 대기로 흉내 낸다
-    public static final long FAKE_DELAY_MS = 3000;
-
     private Loading() {}
 
     // 스켈레톤: alpha 1 ↔ 0.5 를 약 1초 주기로 반복

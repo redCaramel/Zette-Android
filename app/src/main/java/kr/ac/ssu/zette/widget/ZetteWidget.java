@@ -122,12 +122,11 @@ public class ZetteWidget extends AppWidgetProvider {
         v.setTextViewText(R.id.tv_place, place);
         LocalDateTime departure = s.computed != null ? s.computed.expectedDeparture : null;
         if (departure == null) {
-            // TODO - 출발 시각은 백그라운드 경로 계산 결과. 없으면 홈 Hero 와 같은 샘플
+            // 계산 결과가 아직 없으면 홈 Hero 처럼 "계산 중"
             v.setViewVisibility(R.id.tv_left, View.VISIBLE);
             v.setViewVisibility(R.id.ch_left, View.GONE);
-            v.setTextViewText(R.id.tv_left, context.getString(R.string.home_sample_left_time));
-            v.setTextViewText(R.id.tv_departure, context.getString(R.string.calendar_departure,
-                    context.getString(R.string.detail_sample_departure)));
+            v.setTextViewText(R.id.tv_left, context.getString(R.string.realtime_unknown));
+            v.setTextViewText(R.id.tv_departure, context.getString(R.string.home_hero_departure_calculating));
         } else {
             // 남은 시간은 위젯이 스스로 줄인다 (1분마다 다시 그리지 않음)
             long leftMs = Math.max(0, Duration.between(now, departure).toMillis());

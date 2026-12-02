@@ -5,8 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Bundle;
-import android.os.Looper;
-import android.os.Handler;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -35,7 +33,6 @@ import kr.ac.ssu.zette.dto.ScheduleStatus;
 import kr.ac.ssu.zette.module.LiveDeparture;
 import kr.ac.ssu.zette.module.MyService;
 import kr.ac.ssu.zette.ui.Loading;
-import kr.ac.ssu.zette.ui.Network;
 import kr.ac.ssu.zette.ui.activity.RealtimeArrivalActivity;
 import kr.ac.ssu.zette.ui.activity.ScheduleDetailActivity;
 import kr.ac.ssu.zette.ui.adapter.ScheduleAdapter;
@@ -57,25 +54,12 @@ public class HomeFragment extends Fragment {
     private Schedule heroSchedule;
     // 02-L1: 오늘 일정을 처음 불러오는 동안 Hero·일정 카드 스켈레톤
     private Loading.Gate firstLoad;
-    // 02-L2: 출발 시각을 서버에서 받아오는 동안 Hero 남은 시간 자리에 "출발 시각 계산 중…"
-    private boolean heroLoading;
-    // 02-E: 출발 시각을 못 받으면 Hero 자리에 오류 카드. 연결되면 자동으로 다시 계산한다
-    private boolean heroError;
     // 03: 출발할 때 Hero 의 버스 도착 정보. 출발 추적 서비스가 올린 실시간 결과를 그대로 쓴다
     @Nullable
     private LiveDeparture.Snapshot live;
     // 서비스를 깨운 일정 (같은 일정으로 매 분 다시 깨우지 않게)
     @Nullable
     private ScheduleKey serviceRequestedFor;
-    // View.postDelayed 는 화면 전환 애니메이션으로 View 가 먼저 떨어지면 취소되지 않아 Handler 에 예약한다
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable heroLoaded = () -> {
-        if (binding == null) return;
-        heroLoading = false;
-        // TODO - api연결 구현: 실제 응답 실패(10초 초과·5xx)도 오류로 처리
-        heroError = !Network.get(requireContext()).isOnline();
-        renderHero(latestSchedules);
-    };
 
     private static final DateTimeFormatter HERO_TIME_FORMAT =
             DateTimeFormatter.ofPattern("a h시 mm분", Locale.KOREAN);
@@ -130,24 +114,10 @@ public class HomeFragment extends Fragment {
         binding.layoutHeroCalculating.tvLoading.setText(R.string.home_hero_calculating);
         binding.layoutHeroCalculating.tvLoading.setTextColor(
                 ContextCompat.getColor(requireContext(), R.color.text_on_dark_soft));
-        binding.heroError.btnRetry.setOnClickListener(v -> loadHero());
         LiveDeparture.observe().observe(getViewLifecycleOwner(), snapshot -> {
             live = snapshot;
             renderHero(latestSchedules);
         });
-        Network.get(requireContext()).observe(getViewLifecycleOwner(), online -> {
-            if (online && heroError) loadHero();
-        });
-        loadHero();
-    }
-
-    private void loadHero() {
-        handler.removeCallbacks(heroLoaded);
-        heroLoading = true;
-        heroError = false;
-        renderHero(latestSchedules);
-        // TODO - api연결 구현
-        handler.postDelayed(heroLoaded, Loading.FAKE_DELAY_MS);
     }
 
     // 매 분 정각(시스템 시계와 같은 순간)에 Hero 를 다시 그린다. 화면이 보일 때만 받는다
@@ -208,7 +178,6 @@ public class HomeFragment extends Fragment {
     public static HeroState heroStateOf(@NonNull List<Schedule> schedules, @Nullable Schedule nearest,
                                  @NonNull LocalDateTime now) {
         if (nearest == null) return schedules.isEmpty() ? HeroState.EMPTY_NONE : HeroState.EMPTY_DONE;
-        // TODO - 출발할 때 판정 연결
         LocalDateTime departure = nearest.computed != null ? nearest.computed.expectedDeparture : null;
         return departure != null && !now.isBefore(departure) ? HeroState.DEPARTING : HeroState.UPCOMING;
     }
@@ -232,14 +201,7 @@ public class HomeFragment extends Fragment {
             return;
         }
         Schedule s = heroSchedule;
-        if (heroError) {
-            binding.heroError.tvErrorEyebrow.setText(getString(R.string.hero_error_eyebrow,
-                    s.arrivalTime.format(TIME_FORMAT), s.name));
-            binding.heroError.getRoot().setVisibility(View.VISIBLE);
-            return;
-        }
-        // 계산중
-        if (state == HeroState.DEPARTING && !heroLoading) {
+        if (state == HeroState.DEPARTING) {
             renderDeparting(s);
             return;
         }
@@ -249,24 +211,18 @@ public class HomeFragment extends Fragment {
                 s.arrivalTime.format(HERO_TIME_FORMAT), s.name, subjectParticle(s.name)));
         binding.tvHeroPlace.setText(s.place != null ? s.place.name : null);
 
-        binding.layoutHeroCountdown.setVisibility(heroLoading ? View.GONE : View.VISIBLE);
-        binding.layoutHeroCalculating.getRoot().setVisibility(heroLoading ? View.VISIBLE : View.GONE);
-        if (heroLoading) {
+        // 출발 시각은 일정을 만들 때·출발 추적 서비스가 저장한 계산 결과. 아직 없으면 "계산 중"
+        LocalDateTime departure = s.computed != null ? s.computed.expectedDeparture : null;
+        boolean calculating = departure == null;
+        binding.layoutHeroCountdown.setVisibility(calculating ? View.GONE : View.VISIBLE);
+        binding.layoutHeroCalculating.getRoot().setVisibility(calculating ? View.VISIBLE : View.GONE);
+        if (calculating) {
             binding.tvHeroDeparture.setText(R.string.home_hero_departure_calculating);
             return;
         }
-
-        // TODO - 출발 시각은 백그라운드 경로 계산 결과
-        LocalDateTime departure = s.computed != null ? s.computed.expectedDeparture : null;
-        if (departure == null) {
-            binding.tvHeroLeftTime.setText(R.string.home_sample_left_time);
-            binding.tvHeroDeparture.setText(getString(R.string.calendar_departure,
-                    getString(R.string.detail_sample_departure)));
-        } else {
-            binding.tvHeroLeftTime.setText(formatLeft(Duration.between(now, departure)));
-            binding.tvHeroDeparture.setText(getString(R.string.calendar_departure,
-                    departure.toLocalTime().format(TIME_FORMAT)));
-        }
+        binding.tvHeroLeftTime.setText(formatLeft(Duration.between(now, departure)));
+        binding.tvHeroDeparture.setText(getString(R.string.calendar_departure,
+                departure.toLocalTime().format(TIME_FORMAT)));
     }
 
     @Nullable
@@ -345,11 +301,9 @@ public class HomeFragment extends Fragment {
     @Override
     public void onDestroyView() {
         super.onDestroyView();
-        handler.removeCallbacks(heroLoaded);
         serviceRequestedFor = null;
         live = null;
         firstLoad.cancel();
-        heroLoading = false;
         binding = null;
         scheduleAdapter = null;
         observedDate = null;
