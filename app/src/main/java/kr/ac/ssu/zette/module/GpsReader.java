@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.util.List;
@@ -85,16 +86,17 @@ public final class GpsReader {
         try {
             List<String> providers = locationManager.getAllProviders();
             String provider = null;
-            // 정확한 위치가 허용된 경우에만 GPS를 우선한다.
-            if (hasFineLocation && isEnabled(providers, LocationManager.GPS_PROVIDER)) {
-                provider = LocationManager.GPS_PROVIDER;
-            } else if (isEnabled(providers, LocationManager.NETWORK_PROVIDER)) {
-                provider = LocationManager.NETWORK_PROVIDER;
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            // fused(GPS·와이파이·기지국)를 먼저 쓴다. GPS 만 쓰면 실내에서 위성을 못 잡아 시간 초과가 난다
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     && isEnabled(providers, LocationManager.FUSED_PROVIDER)) {
                 provider = LocationManager.FUSED_PROVIDER;
+            } else if (isEnabled(providers, LocationManager.NETWORK_PROVIDER)) {
+                provider = LocationManager.NETWORK_PROVIDER;
+            } else if (hasFineLocation && isEnabled(providers, LocationManager.GPS_PROVIDER)) {
+                provider = LocationManager.GPS_PROVIDER;
             }
 
+            Log.d("route", "gps: " + provider + " 로 위치 요청");
             if (provider == null) {
                 boolean hasSupportedProvider =
                         (hasFineLocation && providers.contains(LocationManager.GPS_PROVIDER))
@@ -105,15 +107,37 @@ public final class GpsReader {
                         hasSupportedProvider ? ERROR_GPS_DISABLED : ERROR_UNAVAILABLE, null);
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                return readCurrent(provider, timeoutMillis);
+            Result result = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? readCurrent(provider, timeoutMillis) : readLegacy(provider, timeoutMillis);
+            if (result.code == ERROR_TIMEOUT || result.code == ERROR_NO_LOCATION) {
+                // 실내 등에서 새 위치를 못 잡으면 최근에 알던 위치로 대신한다 (출발 계산엔 수백 m 오차면 충분)
+                Location last = lastKnown();
+                if (last != null) {
+                    Log.d("route", "gps: 새 위치 실패(코드 " + result.code + ") → 최근 위치 사용");
+                    return new Result(SUCCESS, last);
+                }
             }
-            return readLegacy(provider, timeoutMillis);
+            return result;
         } catch (SecurityException e) {
             return new Result(ERROR_PERMISSION, null);
         } catch (IllegalArgumentException | IllegalStateException e) {
             return new Result(ERROR_UNAVAILABLE, null);
         }
+    }
+
+    // shortcut: 30분 안의 위치만 쓴다, 오래 이동 중인 사용자가 문제 되면 기준을 줄인다
+    private static final long LAST_KNOWN_MAX_AGE = TimeUnit.MINUTES.toNanos(30);
+
+    private Location lastKnown() throws SecurityException {
+        Location best = null;
+        for (String p : locationManager.getProviders(true)) {
+            Location l = locationManager.getLastKnownLocation(p);
+            if (l != null && (best == null || l.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos())) best = l;
+        }
+        if (best == null || SystemClock.elapsedRealtimeNanos() - best.getElapsedRealtimeNanos() > LAST_KNOWN_MAX_AGE) {
+            return null;
+        }
+        return new Location(best);
     }
 
     private boolean isEnabled(List<String> providers, String provider) {

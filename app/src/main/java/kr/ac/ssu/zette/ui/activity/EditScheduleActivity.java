@@ -2,6 +2,7 @@ package kr.ac.ssu.zette.ui.activity;
 
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -88,6 +89,8 @@ public class EditScheduleActivity extends NewScheduleActivity {
         if (travel == null && samePlace && original.computed != null) travel = original.computed.travelMinutes;
         ComputedRoute computed = computedFor(travel);
         if (computed == null) computed = new ComputedRoute();   // 이전 장소의 값은 버린다
+        Log.d("route", "save edit: " + key.encode() + " 출발 " + computed.expectedDeparture + ", 이동 " + travel
+                + "분 (새 계산 " + (getEstimatedMinutes() != null) + ", 같은 장소 " + samePlace + ")");
 
         // 상태·알림 같은 나머지 값은 기존 일정 것을 그대로 둔다
         Schedule edited = original;

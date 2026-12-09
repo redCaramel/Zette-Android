@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -60,6 +61,9 @@ public class HomeFragment extends Fragment {
     // 서비스를 깨운 일정 (같은 일정으로 매 분 다시 깨우지 않게)
     @Nullable
     private ScheduleKey serviceRequestedFor;
+    // 출발 시각을 계산하라고 서비스를 깨운 일정 (한 번만)
+    @Nullable
+    private ScheduleKey computeRequestedFor;
 
     private static final DateTimeFormatter HERO_TIME_FORMAT =
             DateTimeFormatter.ofPattern("a h시 mm분", Locale.KOREAN);
@@ -131,6 +135,8 @@ public class HomeFragment extends Fragment {
     @Override
     public void onResume() {
         super.onResume();
+        computeRequestedFor = null;   // 위치·경로 실패로 못 구했으면 화면에 돌아올 때 다시 요청
+        serviceRequestedFor = null;
         refreshForNow();
         ContextCompat.registerReceiver(requireContext(), minuteTick,
                 new IntentFilter(Intent.ACTION_TIME_TICK), ContextCompat.RECEIVER_NOT_EXPORTED);
@@ -202,8 +208,17 @@ public class HomeFragment extends Fragment {
         }
         Schedule s = heroSchedule;
         if (state == HeroState.DEPARTING) {
-            renderDeparting(s);
-            return;
+            LiveDeparture.Snapshot snapshot = liveFor(s);
+            if (snapshot != null) {
+                renderDeparting(snapshot);
+                return;
+            }
+            // 실시간 결과가 없으면(지원 안 되는 지역·조회 실패·추적 끝) 서비스를 한 번 깨우고, 저장된 출발 시각을 보여준다
+            if (!s.key().equals(serviceRequestedFor)) {
+                serviceRequestedFor = s.key();
+                Log.d("route", "hero: " + s.key().encode() + " 출발 시각 지남, 실시간 결과 없음 → 서비스 시작 요청");
+                MyService.start(requireContext());
+            }
         }
         binding.nextDepartureHero.setVisibility(View.VISIBLE);
 
@@ -214,15 +229,35 @@ public class HomeFragment extends Fragment {
         // 출발 시각은 일정을 만들 때·출발 추적 서비스가 저장한 계산 결과. 아직 없으면 "계산 중"
         LocalDateTime departure = s.computed != null ? s.computed.expectedDeparture : null;
         boolean calculating = departure == null;
+        logHero(s, departure);
         binding.layoutHeroCountdown.setVisibility(calculating ? View.GONE : View.VISIBLE);
         binding.layoutHeroCalculating.getRoot().setVisibility(calculating ? View.VISIBLE : View.GONE);
         if (calculating) {
+            // 저장된 출발 시각이 없으면 서비스를 한 번 깨운다. 경로를 계산해 저장하고, 출발이 멀면 바로 꺼진다
+            if (!s.key().equals(computeRequestedFor)) {
+                computeRequestedFor = s.key();
+                Log.d("route", "hero: " + s.key().encode() + " 출발 시각 계산을 위해 서비스 시작 요청");
+                MyService.start(requireContext());
+            }
             binding.tvHeroDeparture.setText(R.string.home_hero_departure_calculating);
             return;
         }
         binding.tvHeroLeftTime.setText(formatLeft(Duration.between(now, departure)));
         binding.tvHeroDeparture.setText(getString(R.string.calendar_departure,
                 departure.toLocalTime().format(TIME_FORMAT)));
+    }
+
+    // Hero 출발 시각 상태가 바뀔 때만 남긴다 (매 분 다시 그려도 반복하지 않게)
+    @Nullable
+    private String heroLogged;
+
+    private void logHero(@NonNull Schedule s, @Nullable LocalDateTime departure) {
+        String state = s.key().encode() + "|" + departure;
+        if (state.equals(heroLogged)) return;
+        heroLogged = state;
+        Log.d("route", "hero: " + s.key().encode() + " \"" + s.name + "\" " + (departure == null
+                ? "출발 시각 없음 → 계산 중 표시 (저장된 계산 결과 " + (s.computed == null ? "없음" : "travel " + s.computed.travelMinutes + "분, 출발 없음") + ")"
+                : "출발 " + departure));
     }
 
     @Nullable
@@ -232,25 +267,12 @@ public class HomeFragment extends Fragment {
                 && snapshot.eventId.equals(s.key().encode()) ? snapshot : null;
     }
 
-    // 출발할 때 Hero. 이 일정의 실시간 결과가 아직 없으면 서비스를 깨우고 기다린다 (03-L)
-    private void renderDeparting(@NonNull Schedule s) {
-        LiveDeparture.Snapshot snapshot = liveFor(s);
-        if (snapshot == null && !s.key().equals(serviceRequestedFor)) {
-            serviceRequestedFor = s.key();
-            MyService.start(requireContext());
-        }
+    // 출발할 때 Hero. 실시간으로 고른 탈 차를 보여준다 (03-L)
+    private void renderDeparting(@NonNull LiveDeparture.Snapshot snapshot) {
         binding.heroDeparting.getRoot().setVisibility(View.VISIBLE);
-        boolean loading = snapshot == null;
-        binding.heroDeparting.layoutDepartingEyebrow.setVisibility(loading ? View.GONE : View.VISIBLE);
-        binding.heroDeparting.layoutDepartingCountdown.setVisibility(loading ? View.GONE : View.VISIBLE);
-        binding.heroDeparting.layoutDepartingLoading.getRoot().setVisibility(loading ? View.VISIBLE : View.GONE);
-        if (loading) {
-            binding.heroDeparting.tvDepartingTitle.setText(R.string.hero_departing_loading_title);
-            // 정류장·도보 시간은 아직 모르므로 도착 장소와 계산 중을 대신 보여준다
-            binding.heroDeparting.tvDepartingStop.setText(s.place != null ? s.place.name : null);
-            binding.heroDeparting.tvDepartingWalk.setText(R.string.home_hero_departure_calculating);
-            return;
-        }
+        binding.heroDeparting.layoutDepartingEyebrow.setVisibility(View.VISIBLE);
+        binding.heroDeparting.layoutDepartingCountdown.setVisibility(View.VISIBLE);
+        binding.heroDeparting.layoutDepartingLoading.getRoot().setVisibility(View.GONE);
         LiveDeparture.Bus target = snapshot.target;
         int arrivalMinutes = (int) Math.max(0, (target.arriveAtMillis - System.currentTimeMillis() + 59_999) / 60_000);
         binding.heroDeparting.tvDepartingTitle.setText(getString(target.subway
@@ -302,6 +324,7 @@ public class HomeFragment extends Fragment {
     public void onDestroyView() {
         super.onDestroyView();
         serviceRequestedFor = null;
+        computeRequestedFor = null;
         live = null;
         firstLoad.cancel();
         binding = null;

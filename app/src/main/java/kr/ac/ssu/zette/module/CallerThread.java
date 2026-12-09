@@ -17,11 +17,18 @@ public final class CallerThread extends Thread {
     private static final String PREFS = "departure_reminder_state";
     private static final String LEGACY_SENT = "last_notified_occurrence";
     private static final String SENT_PREFIX = "notified:";
+    // 알림 후 조용히 추적을 이어갈 끝 시각과 그 상한. 서비스가 다시 켜져도 이 시각까지는 이어서 추적한다
+    private static final String FOLLOW_PREFIX = "follow:";
+    private static final String FOLLOW_CAP_PREFIX = "followcap:";
     private static final long MINUTE = 60_000L;
     private static final long RETRY_INTERVAL = MINUTE;
     // 예상 출발 30분 전부터 1분마다 실시간 도착 정보를 본다
     private static final long REALTIME_WINDOW = 30 * MINUTE;
     private static final long REALTIME_TIMEOUT = 12_000L;
+    // 알림 뒤에도 버스를 탈 때까지 실시간 정보를 갱신한다 (알림 시각 + 30분, 약속 시각을 넘지 않음)
+    static final long FOLLOW_MAX = 30 * MINUTE;
+    private static final long BOARD_SLACK = 2 * MINUTE;    // 탈 차 도착 뒤 여유
+    private static final long WALK_SLACK = 10 * MINUTE;    // 정류장까지 걷고 기다리는 여유
 
     private final Context context;
     private final GpsReader gpsReader;
@@ -39,8 +46,6 @@ public final class CallerThread extends Thread {
     private boolean boardNow;
     // 실시간 조회를 시작할 때 고른 경로
     private String fixedRoute;
-    // 알림을 보낸 계획. 출발 시각까지는 알림 내용만 조용히 갱신한다.
-    private CheckerThread.Plan sentPlan;
 
     CallerThread(Context context, GpsReader gpsReader, CheckerThread.RouteSource routes,
             CheckerThread.Event event, CheckerThread.Plan plan, RealtimeTransitApi realtime,
@@ -86,12 +91,16 @@ public final class CallerThread extends Thread {
                     live = false;
                     boardNow = false;
                     fixedRoute = null;
-                    sentPlan = null;
                 }
                 event = updated;
-                boolean updating = sent && sentPlan != null && now < sentPlan.departAtMillis;
-                // 예약이 꺼졌거나 알림 후 출발 시각이 지나면 추적을 끝낸다
-                if (!event.eligibleForDeparture || sent && !updating) return;
+                // 알림을 보낸 뒤에는 버스를 탈 때까지(저장된 추적 끝 시각) 조용히 갱신만 한다
+                boolean updating = sent && now < followUntil(context, event);
+                // 예약이 꺼졌거나 알림 후 추적 끝 시각이 지나면 추적을 끝낸다
+                if (!event.eligibleForDeparture || sent && !updating) {
+                    Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 추적 끝 ("
+                            + (event.eligibleForDeparture ? "알림 후 추적 시간 지남" : "예약 꺼짐·완료") + ")");
+                    return;
+                }
 
                 if (!updating) {
                     // 예상 기준 출발 시각에 깨어났으면 재계산 전에 바로 알린다
@@ -119,6 +128,7 @@ public final class CallerThread extends Thread {
                     }
                     if (updating) {
                         if (live && boardNow && !noOnTimeRoute) sendNotification(now, true);
+                        if (plan != null) extendFollow(plan, now);
                     } else {
                         sent = notifyIfDue(now);
                     }
@@ -151,18 +161,25 @@ public final class CallerThread extends Thread {
             if (remaining <= 0) return;
             GpsReader.Result gps = gpsReader.read(Math.min(CheckerThread.GPS_TIMEOUT, remaining));
             if (isInterrupted()) throw new InterruptedException();
-            if (!gps.isSuccess()) return;
+            if (!gps.isSuccess()) {
+                Log.w(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 위치 조회 실패, 코드 " + gps.code + " → 이번 실시간 갱신 건너뜀");
+                return;
+            }
             Location origin = gps.location;
             long now = System.currentTimeMillis();
             if (now >= deadline) return;
 
             CheckerThread.RouteResult route = routes.find(origin.getLongitude(),
                     origin.getLatitude(), event.destLng, event.destLat, now, event.start)
-                    .get(Math.min(CheckerThread.ROUTE_TIMEOUT, deadline - now), TimeUnit.MILLISECONDS);
+                    .get(Math.min(CheckerThread.ROUTE_TIMEOUT, deadline - now), TimeUnit.MILLISECONDS)
+                    .prefer(event.routeType);
             now = System.currentTimeMillis();
             CheckerThread.Plan estimate = CheckerThread.selectCallerPlan(event, route, now);
             boolean inWindow = estimate != null && estimate.departAtMillis - now <= REALTIME_WINDOW;
             if (realtimePlanner == null || route.primaryRoute == null || !inWindow || now >= deadline) {
+                Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 실시간 조회 안 함 ("
+                        + (realtimePlanner == null ? "실시간 키 없음" : route.primaryRoute == null ? "대중교통 경로 없음"
+                        : !inWindow ? "출발 30분 전 아님" : "약속 시각 지남") + ")");
                 plan = estimate;
                 noOnTimeRoute = false;
                 live = false;
@@ -172,6 +189,10 @@ public final class CallerThread extends Thread {
             RealtimeDeparturePlanner.Selection selection = realtimePlanner.select(event, route,
                     Math.min(deadline, now + REALTIME_TIMEOUT), fixedRoute);
             noOnTimeRoute = selection.allRoutesBlocked;
+            Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 실시간 결과 " + (selection.plan != null
+                    ? "탈 차 있음, 출발 " + CheckerThread.toLocal(selection.plan.departAtMillis)
+                    + (selection.allRoutesBlocked ? " (지각)" : "")
+                    : selection.allRoutesBlocked ? "지각, 탈 수 있는 차 정보 없음" : "도착 정보 없음"));
             if (selection.plan != null) {
                 plan = selection.plan;
                 live = true;
@@ -186,7 +207,7 @@ public final class CallerThread extends Thread {
             live = false;
             boardNow = false;
         } catch (ExecutionException | TimeoutException | RuntimeException e) {
-            Log.w(TAG, "경로 재계산 실패", e);
+            Log.w(CheckerThread.ROUTE_LOG, "caller: 경로 재계산 실패 (" + e.getClass().getSimpleName() + ")", e);
         }
     }
 
@@ -226,22 +247,66 @@ public final class CallerThread extends Thread {
         String occurrence = plan.occurrenceId();
         String title = event.title == null ? "출발 알림" : event.title;
         if (!DepartureNotifier.show(context, occurrence, title, message(now), silent)) return false;
-        sentPlan = plan;
-        if (!silent) markNotified(context, occurrence, event.start);
+        if (!silent) {
+            long cap = Math.min(event.start, now + FOLLOW_MAX);
+            long until = followUntil(plan, cap);
+            markNotified(context, occurrence, event.start, until, cap);
+            Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 알림 보냄, " + CheckerThread.toLocal(until) + "까지 추적");
+        }
         return true;
     }
 
-    // 같은 회차는 다시 알리지 않도록 기록한다 (지난 기록은 지운다)
-    static void markNotified(Context context, String occurrence, long start) {
+    // 실시간 결과가 바뀌면 추적 끝 시각을 다시 잡는다 (알림 때 정한 상한은 넘지 않음)
+    private void extendFollow(CheckerThread.Plan plan, long now) {
+        String occurrence = plan.occurrenceId();
+        SharedPreferences state = prefs(context);
+        long cap = state.getLong(FOLLOW_CAP_PREFIX + occurrence, Math.min(event.start, now + FOLLOW_MAX));
+        long until = followUntil(plan, cap);
+        if (until != state.getLong(FOLLOW_PREFIX + occurrence, 0L)) {
+            state.edit().putLong(FOLLOW_PREFIX + occurrence, until).apply();
+            Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 추적 끝 시각 " + CheckerThread.toLocal(until));
+        }
+    }
+
+    private static long followUntil(CheckerThread.Plan plan, long cap) {
+        EventItinerary itinerary = plan.itinerary;
+        Long boardAt = itinerary != null && !itinerary.rides.isEmpty() ? itinerary.rides.get(0).boardAt : null;
+        long walk = itinerary != null ? itinerary.walkToStopMillis : -1L;
+        return followUntil(plan.departAtMillis, boardAt, walk, cap);
+    }
+
+    // 정류장까지 걸어가 기다리는 시간과 탈 차 도착 중 늦은 쪽 (차를 놓쳐도 다음 차까지 볼 수 있게), 상한 이내
+    static long followUntil(long departAt, Long boardAt, long walkMillis, long cap) {
+        long until = departAt + Math.max(0L, walkMillis) + WALK_SLACK;
+        if (boardAt != null) until = Math.max(until, boardAt + BOARD_SLACK);
+        return Math.min(until, cap);
+    }
+
+    // 알림 후 추적 끝 시각 (없으면 0)
+    static long followUntil(Context context, CheckerThread.Event event) {
+        return prefs(context).getLong(FOLLOW_PREFIX + event.id + ":" + event.start, 0L);
+    }
+
+    // 알림을 보냈지만 아직 버스를 탈 때까지 추적해야 하는 회차
+    static boolean following(Context context, CheckerThread.Event event, long now) {
+        return now < followUntil(context, event);
+    }
+
+    // 같은 회차는 다시 알리지 않도록 기록하고, 알림 후 추적 끝 시각을 남긴다 (지난 기록은 지운다)
+    static void markNotified(Context context, String occurrence, long start, long followUntil, long followCap) {
         long now = System.currentTimeMillis();
         SharedPreferences state = prefs(context);
         SharedPreferences.Editor edit = state.edit();
         state.getAll().forEach((key, value) -> {
-            if (key.startsWith(SENT_PREFIX) && value instanceof Long && (Long) value < now) {
+            if ((key.startsWith(SENT_PREFIX) || key.startsWith(FOLLOW_PREFIX) || key.startsWith(FOLLOW_CAP_PREFIX))
+                    && value instanceof Long && (Long) value < now) {
                 edit.remove(key);
             }
         });
-        edit.putLong(SENT_PREFIX + occurrence, start).apply();
+        edit.putLong(SENT_PREFIX + occurrence, start)
+                .putLong(FOLLOW_PREFIX + occurrence, followUntil)
+                .putLong(FOLLOW_CAP_PREFIX + occurrence, followCap)
+                .apply();
     }
 
     private String message(long now) {

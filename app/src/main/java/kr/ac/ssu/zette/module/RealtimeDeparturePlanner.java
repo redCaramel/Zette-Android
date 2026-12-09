@@ -48,63 +48,104 @@ final class RealtimeDeparturePlanner {
     // preferredRoute: 이전에 고른 경로 signature. 아직 탈 수 있으면 그 경로를 유지한다.
     Selection select(CheckerThread.Event event, CheckerThread.RouteResult result,
             long deadline, String preferredRoute) throws InterruptedException {
-        List<RouteResult> routes = new ArrayList<>();
-        routes.add(result.primaryRoute);
-        routes.addAll(result.alternatives);
+        // 경로 설정으로 고른 primary 를 따른다. 추적 중 이미 고정한 경로가 후보에 있으면 그 경로를 유지한다
+        RouteResult route = result.primaryRoute;
+        for (RouteResult alt : result.alternatives) {
+            if (!signature(route).equals(preferredRoute) && signature(alt).equals(preferredRoute)) route = alt;
+        }
         Map<String, CompletableFuture<List<RealtimeTransitApi.BusStop>>> stops = new HashMap<>();
         Map<String, CompletableFuture<List<RealtimeTransitApi.Arrival>>> stations = new HashMap<>();
-        Map<RouteResult.Segment, CompletableFuture<List<RealtimeTransitApi.Arrival>>> queries = new HashMap<>();
+        List<RouteResult.Segment> segments = route.getSegments();
+        List<CompletableFuture<List<RealtimeTransitApi.Arrival>>> queries = new ArrayList<>();
+        for (RouteResult.Segment segment : segments) queries.add(arrivals(segment, stops, stations));
 
-        for (RouteResult route : routes) {
-            for (RouteResult.Segment segment : route.getSegments()) {
-                queries.put(segment, arrivals(segment, stops, stations));
-            }
-        }
-
-        CompletableFuture<?> all = CompletableFuture.allOf(queries.values().toArray(new CompletableFuture<?>[0]));
         try {
-            all.get(Math.max(0L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+            CompletableFuture.allOf(queries.toArray(new CompletableFuture<?>[0]))
+                    .get(Math.max(0L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
         } catch (ExecutionException | TimeoutException ignored) {
             // 대기 시간이 끝나면 이미 성공한 구간의 응답으로 계산한다.
         }
 
         long now = System.currentTimeMillis();
-        long arriveBy = event.start - event.bufferMillis;
-        CheckerThread.Plan best = null;
-        boolean bestBoardNow = false;
-        boolean allBlocked = true;
-        for (RouteResult route : routes) {
-            List<RouteResult.Segment> segments = route.getSegments();
-            List<List<RealtimeTransitApi.Arrival>> rows = new ArrayList<>(segments.size());
-            for (RouteResult.Segment segment : segments) {
-                rows.add(queries.get(segment).getNow(Collections.emptyList()));
-            }
-            List<EventItinerary.Ride> rides = new ArrayList<>();
-            boolean[] boardNow = {false};
-            FirstStop firstStop = new FirstStop();
-            Long departure = latestDeparture(route, rows, now, arriveBy, rides, boardNow, firstStop);
-            if (departure != null && departure == Long.MIN_VALUE) continue;
-            allBlocked = false;
-            if (departure == null) continue;
-            long departAt = departure;
-            EventItinerary itinerary = new EventItinerary(route, arrivalAt(route, rides), rides,
-                    firstStop.arrivals, firstStop.walkMillis);
-            CheckerThread.Plan candidate = new CheckerThread.Plan(event.id, event.title, event.start,
-                    departAt, true, null, result.alternatives, itinerary);
-            if (signature(route).equals(preferredRoute)) {
-                return new Selection(candidate, false, boardNow[0]);
-            }
-            if (best == null || departAt > best.departAtMillis
-                    || departAt == best.departAtMillis && itinerary.arrivalAt < best.itinerary.arrivalAt) {
-                best = candidate;
-                bestBoardNow = boardNow[0];
+        List<List<RealtimeTransitApi.Arrival>> rows = new ArrayList<>(segments.size());
+        StringBuilder counts = new StringBuilder();
+        for (int i = 0; i < segments.size(); i++) {
+            rows.add(queries.get(i).getNow(Collections.emptyList()));
+            if (!"WALKING".equals(segments.get(i).type)) {
+                counts.append(segments.get(i).lineNames).append('=').append(rows.get(i).size()).append(' ');
             }
         }
-        return new Selection(best, allBlocked, bestBoardNow);
+        List<EventItinerary.Ride> rides = new ArrayList<>();
+        boolean[] boardNow = {false};
+        FirstStop firstStop = new FirstStop();
+        Long departure = latestDeparture(route, rows, now, event.start - event.bufferMillis, rides, boardNow, firstStop);
+        boolean late = departure != null && departure == Long.MIN_VALUE;
+        if (late) {
+            rides.clear();
+            firstStop = new FirstStop();
+            EventItinerary.Ride ride = nextRide(route, rows, now, firstStop);
+            departure = ride == null ? null : Math.max(now, ride.boardAt - firstStop.walkMillis - STOP_SLACK);
+            if (ride != null) rides.add(ride);
+            boardNow[0] = true;
+        }
+        android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: " + counts + "→ " + (departure == null ? "탈 차 정보 없음"
+                : (late ? "지각, 가장 빠른 차 " : "출발 ") + CheckerThread.toLocal(departure)));
+        if (departure == null) return new Selection(null, late, false);
+        EventItinerary itinerary = new EventItinerary(route, arrivalAt(route, rides), rides,
+                firstStop.arrivals, firstStop.walkMillis);
+        return new Selection(new CheckerThread.Plan(event.id, event.title, event.start, departure, true, null,
+                result.alternatives, itinerary), late, boardNow[0]);
+    }
+
+    // 늦었을 때: 첫 정류장까지 걸어가 탈 수 있는 가장 빠른 차 (null 이면 도착 정보 없음)
+    static EventItinerary.Ride nextRide(RouteResult route, List<List<RealtimeTransitApi.Arrival>> rows,
+            long now, FirstStop firstStop) {
+        List<RouteResult.Segment> segments = route.getSegments();
+        long outerWalk = route.totalTimeSec;
+        for (RouteResult.Segment segment : segments) outerWalk -= segment.durationSec;
+        long walk = Math.min(Math.max(0L, outerWalk), Math.max(0L, route.walkToFirstStopSec));
+        for (int i = 0; i < segments.size(); i++) {
+            RouteResult.Segment segment = segments.get(i);
+            if ("WALKING".equals(segment.type)) {
+                walk += segment.durationSec;
+                continue;
+            }
+            long catchFrom = now + walk * 1000L + STOP_SLACK;
+            firstStop.walkMillis = walk * 1000L;
+            List<RealtimeTransitApi.Arrival> soon = new ArrayList<>();
+            RealtimeTransitApi.Arrival best = null;
+            long bestAt = Long.MAX_VALUE;
+            for (RealtimeTransitApi.Arrival row : rows.get(i)) {
+                if (row.etaSeconds == null || !matchesSegment(segment, row)) continue;
+                long at = row.fetchedAtMillis + row.etaSeconds * 1000L;
+                if (at >= now) soon.add(row);
+                if (at >= catchFrom && at < bestAt) {
+                    best = row;
+                    bestAt = at;
+                }
+            }
+            soon.sort((a, b) -> Long.compare(a.fetchedAtMillis + a.etaSeconds * 1000L, b.fetchedAtMillis + b.etaSeconds * 1000L));
+            firstStop.arrivals.addAll(soon.subList(0, Math.min(3, soon.size())));
+            if (best == null) {
+                // 왜 못 탔는지 남긴다: 노선이 안 맞음 / 도착 시각 없음(운행 종료 등) / 걸어가기 전에 지나감
+                StringBuilder why = new StringBuilder();
+                for (RealtimeTransitApi.Arrival row : rows.get(i)) {
+                    why.append(row.busRouteName != null ? row.busRouteName : row.lineId).append(' ')
+                            .append(matchesSegment(segment, row) ? "" : "(노선 불일치) ").append(row.message)
+                            .append(row.etaSeconds == null ? "" : " " + row.etaSeconds + "초").append(" / ");
+                }
+                android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: " + segment.lineNames + " 탈 차 없음, 걸어서 "
+                        + (catchFrom - now) / 1000 + "초 뒤부터 탈 수 있음 · " + why);
+                return null;
+            }
+            String line = best.mode == RealtimeTransitApi.Mode.BUS ? best.busRouteName : best.lineId.substring(3) + "호선";
+            return new EventItinerary.Ride(segment, line, bestAt, bestAt, false);
+        }
+        return null;
     }
 
     // latestDeparture가 채우는 첫 정류장 정보 (화면 표시용)
-    private static final class FirstStop {
+    static final class FirstStop {
         List<RealtimeTransitApi.Arrival> arrivals = new ArrayList<>();
         long walkMillis = -1L;
     }
@@ -317,10 +358,16 @@ final class RealtimeDeparturePlanner {
             String key = hasPosition ? name + "|" + segment.startLng + "|" + segment.startLat : name;
             return stops.computeIfAbsent(key, ignored -> (hasPosition
                             ? api.findNearbyBusStops(segment.startLng, segment.startLat)
-                            : api.findBusStops(name)).exceptionally(error -> Collections.emptyList()))
+                            : api.findBusStops(name)).exceptionally(error -> {
+                                android.util.Log.w(CheckerThread.ROUTE_LOG, "realtime: 정류장 조회 실패 " + name, error);
+                                return Collections.emptyList();
+                            }))
                     .thenCompose(matches -> {
                         String arsId = matchingBusStop(segment, matches);
-                        if (arsId == null) return CompletableFuture.completedFuture(Collections.emptyList());
+                        if (arsId == null) {
+                            android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: 정류장 \"" + name + "\" 매칭 실패 (주변 정류장 " + matches.size() + "개)");
+                            return CompletableFuture.completedFuture(Collections.emptyList());
+                        }
                         synchronized (stations) {
                             return stations.computeIfAbsent("BUS|" + arsId,
                                     ignored -> api.getBusArrivals(arsId, null));

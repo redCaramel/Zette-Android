@@ -76,7 +76,7 @@ public class MyService extends Service {
         boolean hasCoarseLocation = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED;
         if (!hasFineLocation && !hasCoarseLocation) {
-            Log.w(TAG, "위치 권한이 없어 서비스를 종료합니다.");
+            Log.w(CheckerThread.ROUTE_LOG, "service: 위치 권한이 없어 종료 → 경로 계산 안 함");
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -90,12 +90,13 @@ public class MyService extends Service {
             }
         } catch (RuntimeException e) {
             // 백그라운드 시작 제한·위치 권한 부족 등. 다음 알람에 다시 시도한다.
-            Log.w(TAG, "출발 추적을 시작할 수 없습니다.", e);
+            Log.w(CheckerThread.ROUTE_LOG, "service: 포그라운드 시작 실패 → 1분 뒤 재시도", e);
             DepartureAlarm.scheduleAsync(this, RESTART_DELAY, null);
             stopSelf();
             return START_NOT_STICKY;
         }
 
+        Log.d(CheckerThread.ROUTE_LOG, "service: 시작 (startId " + startId + ")");
         if (!checkerStarted) {
             checkerStarted = true;
             requestCheck();
@@ -110,12 +111,13 @@ public class MyService extends Service {
                 != PackageManager.PERMISSION_GRANTED
                 && context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
                 != PackageManager.PERMISSION_GRANTED) {
+            Log.w(CheckerThread.ROUTE_LOG, "service: 위치 권한이 없어 시작하지 않음");
             return;
         }
         try {
             context.startForegroundService(new Intent(context, MyService.class));
         } catch (IllegalStateException | SecurityException e) {
-            Log.w(TAG, "서비스를 시작할 수 없습니다.", e);
+            Log.w(CheckerThread.ROUTE_LOG, "service: 시작 요청 거부됨 (백그라운드 제한 등)", e);
         }
     }
 
@@ -158,6 +160,7 @@ public class MyService extends Service {
     private void stopIfIdle() {
         if (!checkerStarted || checkRunning || checker.hasActiveCaller()) return;
         checkerStarted = false;
+        Log.d(CheckerThread.ROUTE_LOG, "service: 추적할 일정 없음, 종료");
         DepartureAlarm.scheduleAsync(this, RESTART_DELAY, null);
         // 그 사이 새 시작 요청이 왔으면 꺼지지 않는다
         stopSelf(lastStartId);

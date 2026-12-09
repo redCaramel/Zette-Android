@@ -30,6 +30,8 @@ import kr.ac.ssu.zette.widget.ZetteWidget;
 /** 다음 방문 일정의 출발 시각을 계산한다. */
 public final class CheckerThread implements Runnable, AutoCloseable {
     private static final String TAG = "CheckerThread";
+    // 출발 시각 계산 흐름 로그 (일정 저장 → 알람 → 서비스 → 경로 → 저장 → Hero)
+    static final String ROUTE_LOG = "route";
     private static final int LOOKAHEAD_DAYS = 7;
     static final long GPS_TIMEOUT = 10_000L;
     static final long ROUTE_TIMEOUT = 15_000L;
@@ -67,7 +69,6 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         final kr.ac.ssu.zette.route.RouteResult primaryRoute;
 
         final InfoThread.TransitDetails transit;
-
         private RouteResult(List<Trip> trips, long totalTimeSec, InfoThread.TransitDetails transit,
                 Long arrivalTimeMillis, List<kr.ac.ssu.zette.route.RouteResult> alternatives,
                 kr.ac.ssu.zette.route.RouteResult primaryRoute) {
@@ -104,6 +105,41 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             }
             return new RouteResult(null, totalTimeSec, transit, arrivalTimeMillis,
                     primaryRoute == null ? Collections.emptyList() : primaryRoute.getAlternatives(), primaryRoute);
+        }
+
+        // 일정의 경로 설정(최소 시간·도보·환승)에 맞는 경로를 primary 로 둔다
+        RouteResult prefer(Schedule.RouteType type) {
+            if (primaryRoute == null || alternatives.isEmpty()) return this;
+            List<kr.ac.ssu.zette.route.RouteResult> all = new ArrayList<>();
+            all.add(primaryRoute);
+            all.addAll(alternatives);
+            kr.ac.ssu.zette.route.RouteResult best = preferred(all, type);
+            if (best == primaryRoute) return this;
+            List<kr.ac.ssu.zette.route.RouteResult> rest = new ArrayList<>(all);
+            rest.remove(best);
+            Long arrival = best.arrivalTimeMillis != null ? best.arrivalTimeMillis : arrivalTimeMillis == null ? null
+                    : arrivalTimeMillis + (best.totalTimeSec - primaryRoute.totalTimeSec) * 1000L;
+            return new RouteResult(null, best.totalTimeSec, KakaoTransitRouteSource.transitOf(best), arrival, rest, best);
+        }
+
+        // 설정 기준으로 가장 좋은 경로. 같으면 빠른 경로
+        static kr.ac.ssu.zette.route.RouteResult preferred(List<kr.ac.ssu.zette.route.RouteResult> routes, Schedule.RouteType type) {
+            java.util.Comparator<kr.ac.ssu.zette.route.RouteResult> byTime = java.util.Comparator.comparingInt(r -> r.totalTimeSec);
+            java.util.Comparator<kr.ac.ssu.zette.route.RouteResult> order = type == Schedule.RouteType.MinWalk
+                    ? java.util.Comparator.<kr.ac.ssu.zette.route.RouteResult>comparingLong(RouteResult::walkSec).thenComparing(byTime)
+                    : type == Schedule.RouteType.MinTransfer
+                    ? java.util.Comparator.<kr.ac.ssu.zette.route.RouteResult>comparingInt(r -> r.transfers).thenComparing(byTime)
+                    : byTime;
+            return Collections.min(routes, order);
+        }
+
+        // 걷는 시간 = 전체 시간 - 탈것 시간
+        static long walkSec(kr.ac.ssu.zette.route.RouteResult route) {
+            long walk = route.totalTimeSec;
+            for (kr.ac.ssu.zette.route.RouteResult.Segment s : route.getSegments()) {
+                if (!"WALKING".equals(s.type)) walk -= s.durationSec;
+            }
+            return walk;
         }
     }
 
@@ -173,16 +209,31 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     @Override
     public void run() {
         try {
-            Event event = readEvent(context, System.currentTimeMillis(), null);
-            if (event == null || hasCaller(event.id)
-                    || (routes != null && CallerThread.wasNotified(context, event))) {
+            // 알림을 보냈어도 버스를 탈 때까지는 다시 추적한다 (화면에서 서비스를 다시 깨운 경우)
+            // 이미 추적 중인 일정은 건너뛰고 그다음 일정의 출발 시각을 계산한다
+            Event event = scan(context, System.currentTimeMillis(), null, true, e -> !hasCaller(e.id));
+            if (event == null) {
+                Log.d(ROUTE_LOG, "checker: 추적할 다음 일정 없음 (예약 켜짐·장소 있음·미완료·미알림 일정이 7일 안에 없음)");
                 return;
+            }
+            Log.d(ROUTE_LOG, "checker: 다음 일정 " + event.id + " \"" + event.title + "\" 약속 " + toLocal(event.start)
+                    + " · 저장된 이동 " + (event.travelMillis == null ? "없음" : event.travelMillis / 60_000L + "분"));
+            if (hasCaller(event.id)) {
+                Log.d(ROUTE_LOG, "checker: " + event.id + " 이미 추적 중");
+                return;
+            }
+            if (routes != null && CallerThread.wasNotified(context, event)) {
+                if (!CallerThread.following(context, event, System.currentTimeMillis())) {
+                    Log.d(ROUTE_LOG, "checker: " + event.id + " 이미 알림 보냄, 추적 시간도 지남");
+                    return;
+                }
+                Log.d(ROUTE_LOG, "checker: " + event.id + " 알림 후 추적 시간 안 → 이어서 추적");
             }
 
             GpsReader.Result gps = gpsReader.read(GPS_TIMEOUT);
             if (Thread.currentThread().isInterrupted()) return;
             if (!gps.isSuccess()) {
-                Log.w(TAG, "위치 조회 실패. 오류 코드 " + gps.code);
+                Log.w(ROUTE_LOG, "checker: 위치 조회 실패, 코드 " + gps.code + " → 경로 계산 안 함");
                 return;
             }
             if (routes == null) {
@@ -193,11 +244,16 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             Location origin = gps.location;
             long now = System.currentTimeMillis();
             if (now >= event.start) return;
+            Log.d(ROUTE_LOG, "checker: 경로 요청 (" + origin.getLatitude() + ", " + origin.getLongitude()
+                    + ") → \"" + event.destination + "\" (" + event.destLat + ", " + event.destLng + ")");
             RouteResult result = routes.find(origin.getLongitude(), origin.getLatitude(),
-                    event.destLng, event.destLat, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS);
+                    event.destLng, event.destLat, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS)
+                    .prefer(event.routeType);
             long resolvedAt = System.currentTimeMillis();
+            Log.d(ROUTE_LOG, "checker: 경로 응답 " + (resolvedAt - now) + "ms, 이동 " + result.totalTimeSec / 60 + "분");
             if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {
                 Plan plan = selectCallerPlan(event, result, resolvedAt);
+                Log.d(ROUTE_LOG, "checker: 예상 출발 " + (plan == null ? "없음" : toLocal(plan.departAtMillis)));
                 saveComputed(context, event, plan, null, resolvedAt);
                 if (shouldStartCaller(plan, result, resolvedAt, event.bufferMillis)) {
                     startCaller(event, plan);
@@ -207,7 +263,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             Thread.currentThread().interrupt();
         } catch (TimeoutException | ExecutionException | RuntimeException e) {
             // 일시적인 실패는 이미 계산한 출발 계획을 취소하지 않는다.
-            Log.w(TAG, "일정 또는 경로 조회 실패", e);
+            Log.w(ROUTE_LOG, "checker: 일정 또는 경로 조회 실패 (" + e.getClass().getSimpleName() + ")", e);
         }
     }
 
@@ -308,7 +364,11 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             boolean toLate = Boolean.TRUE.equals(late) && event.status != ScheduleStatus.LATE;
             boolean toReserved = Boolean.FALSE.equals(late) && event.status == ScheduleStatus.LATE;
             String value = departMinute + "|" + travel + "|" + summary;
-            if (value.equals(savedComputed.get(event.id)) && !toLate && !toReserved) return;
+            // DB 에 출발 시각이 비어 있으면(수정·초기화 직후) 같은 값이어도 다시 쓴다
+            if (event.hasDeparture && value.equals(savedComputed.get(event.id)) && !toLate && !toReserved) {
+                Log.d(ROUTE_LOG, "save: " + event.id + " 값이 같아 저장 생략 (" + value + ")");
+                return;
+            }
 
             kr.ac.ssu.zette.data.ScheduleSource source = ZetteData.get(context).scheduleSource();
             ScheduleKey key = ScheduleKey.decode(event.id);
@@ -322,9 +382,11 @@ public final class CheckerThread implements Runnable, AutoCloseable {
                 source.updateStatus(key, ScheduleStatus.RESERVED, null);
             }
             savedComputed.put(event.id, value);
+            Log.d(ROUTE_LOG, "save: " + event.id + " 저장 · 출발 " + toLocal(plan.departAtMillis) + ", 이동 " + travel
+                    + "분, " + summary + (toLate ? ", 지각" : ""));
             ZetteWidget.update(context);
         } catch (RuntimeException e) {
-            Log.w(TAG, "계산 결과 저장 실패", e);
+            Log.w(ROUTE_LOG, "save: 계산 결과 저장 실패", e);
         }
     }
 
@@ -344,22 +406,24 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         return parts.isEmpty() ? "도보" : String.join(" → ", parts);
     }
 
-    private static LocalDateTime toLocal(long millis) {
+    static LocalDateTime toLocal(long millis) {
         return LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault());
     }
 
     // id가 null이면 출발 대상인 다음 일정, 아니면 그 키의 장소 있는 일정
     static Event readEvent(Context context, long now, String eventId) {
-        Event event = scan(context, now, eventId);
+        Event event = scan(context, now, eventId, false, e -> true);
         return eventId == null || event == null || event.hasPlace ? event : null;
     }
 
     // 추적 중인 일정의 최신 상태 (예약 해제돼도 돌려준다, 삭제·지남은 null)
     static Event readTrackedEvent(Context context, long now, Event event) {
-        return scan(context, now, event.id);
+        return scan(context, now, event.id, false, e -> true);
     }
 
-    private static Event scan(Context context, long now, String eventId) {
+    // following: 알림 후 추적 시간 안의 회차도 다음 일정으로 본다 (알람 예약에는 쓰지 않음, 다시 알리지 않게)
+    private static Event scan(Context context, long now, String eventId, boolean following,
+            java.util.function.Predicate<Event> accept) {
         ScheduleRepository schedules = ZetteData.get(context).schedules;
         LocalDate today = LocalDate.now();
         for (int day = 0; day <= LOOKAHEAD_DAYS; day++) {
@@ -367,7 +431,8 @@ public final class CheckerThread implements Runnable, AutoCloseable {
                 Event event = Event.of(schedule);
                 if (event == null || event.start < now) continue;
                 // 다음 일정을 찾을 때는 이미 알린 회차를 건너뛴다
-                if (eventId == null ? event.eligibleForDeparture && !CallerThread.wasNotified(context, event)
+                if (eventId == null ? event.eligibleForDeparture && (!CallerThread.wasNotified(context, event)
+                        || following && CallerThread.following(context, event, now)) && accept.test(event)
                         : eventId.equals(event.id)) return event;
             }
         }
@@ -385,11 +450,13 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         final long bufferMillis; // 일정별 도착 여유
         final ScheduleStatus status;
         final Long travelMillis; // 저장된 계산 결과의 이동 시간 (없으면 null)
+        final Schedule.RouteType routeType; // 경로 설정 (없으면 최소 시간)
+        final boolean hasDeparture; // 저장된 계산 결과에 출발 시각이 있는지
         final boolean eligibleForDeparture;
 
         private Event(String id, String title, String destination, double destLng, double destLat,
                 boolean hasPlace, long start, long bufferMillis, ScheduleStatus status,
-                Long travelMillis, boolean eligibleForDeparture) {
+                Long travelMillis, boolean hasDeparture, Schedule.RouteType routeType, boolean eligibleForDeparture) {
             this.id = id;
             this.title = title;
             this.destination = destination;
@@ -400,6 +467,8 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             this.bufferMillis = bufferMillis;
             this.status = status;
             this.travelMillis = travelMillis;
+            this.hasDeparture = hasDeparture;
+            this.routeType = routeType;
             this.eligibleForDeparture = eligibleForDeparture;
         }
 
@@ -414,6 +483,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
                     TimeUnit.MINUTES.toMillis(Math.max(0, s.arrivalBuffer)), s.status,
                     s.computed == null || s.computed.travelMinutes == null ? null
                             : TimeUnit.MINUTES.toMillis(s.computed.travelMinutes),
+                    s.computed != null && s.computed.expectedDeparture != null, s.routeType,
                     s.activated && s.status != ScheduleStatus.DONE && hasPlace);
         }
     }

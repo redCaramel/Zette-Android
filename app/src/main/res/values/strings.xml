@@ -317,7 +317,6 @@
     <string name="hero_departing_now">지금 출발하세요</string>
     <string name="hero_departing_arrival">%1$d분 후</string>
     <string name="hero_departing_walk">도보 %1$d분</string>
-    <string name="hero_departing_loading_title">곧 출발할 시간이에요\n타야 할 버스를 확인하고 있어요</string>
     <string name="hero_departing_loading">버스 도착 정보 불러오는 중…</string>
     <string name="hero_error_eyebrow">가장 가까운 일정 · %1$s %2$s</string>
     <string name="hero_error_title">출발 시각을 불러오지 못했어요</string>

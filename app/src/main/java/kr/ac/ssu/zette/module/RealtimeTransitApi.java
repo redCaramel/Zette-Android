@@ -291,7 +291,7 @@ public final class RealtimeTransitApi {
             connection.setRequestProperty("Accept", "application/json");
             int status = connection.getResponseCode();
             if (status != HttpURLConnection.HTTP_OK) {
-                throw new IOException("실시간 교통 조회 HTTP " + status);
+                throw new IOException((url.startsWith(BUS_URL) ? "서울 버스" : "서울 지하철") + " 실시간 조회 HTTP " + status);  // 키는 남기지 않는다
             }
             try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {

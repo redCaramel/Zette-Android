@@ -33,16 +33,8 @@ final class KakaoTransitRouteSource extends TransitRouteSource {
                     @Override
                     public void onSuccess(RouteResult result) {
                         try {
-                            String label = result.firstLineNames == null || result.firstLineNames.isEmpty()
-                                    ? result.firstVehicleType : String.join(", ", result.firstLineNames);
-                            InfoThread.Vehicle firstVehicle = label == null
-                                    ? null : new InfoThread.Vehicle(label, 0L, 0L);
-                            int walkSeconds = result.firstBoardStopName == null
-                                    ? -1 : result.walkToFirstStopSec;
-                            InfoThread.TransitDetails transit = new InfoThread.TransitDetails(
-                                    result.firstBoardStopName, walkSeconds, firstVehicle, null);
                             route.complete(CheckerThread.RouteResult.estimate(
-                                    result.totalTimeSec, transit, result.arrivalTimeMillis,
+                                    result.totalTimeSec, transitOf(result), result.arrivalTimeMillis,
                                     result));
                         } catch (RuntimeException error) {
                             route.completeExceptionally(error);
@@ -55,5 +47,13 @@ final class KakaoTransitRouteSource extends TransitRouteSource {
                     }
                 });
         return route;
+    }
+
+    static InfoThread.TransitDetails transitOf(RouteResult result) {
+        String label = result.firstLineNames == null || result.firstLineNames.isEmpty()
+                ? result.firstVehicleType : String.join(", ", result.firstLineNames);
+        InfoThread.Vehicle firstVehicle = label == null ? null : new InfoThread.Vehicle(label, 0L, 0L);
+        int walkSeconds = result.firstBoardStopName == null ? -1 : result.walkToFirstStopSec;
+        return new InfoThread.TransitDetails(result.firstBoardStopName, walkSeconds, firstVehicle, null);
     }
 }

@@ -509,6 +509,10 @@ public class NewScheduleActivity extends AppCompatActivity {
         Schedule schedule = new Schedule(0, name, date, arrivalTime, place,
                 getSelectedRouteType(), getSelectedArrivalBuffer());
         schedule.computed = computedFor(estimatedMinutes);
+        Log.d("route", "save new: " + (schedule.computed != null
+                ? "예상 출발 " + schedule.computed.expectedDeparture + ", 이동 " + estimatedMinutes + "분"
+                : "소요 시간 없음 → 출발 시각 비워 저장 (위치 " + (here == null ? (locating ? "읽는 중" : "없음") : "있음")
+                  + ", 경로 요청 " + (selectedPlace == null ? "-" : "응답 전이거나 실패") + ")"));
 
         binding.btnSave.setEnabled(false);
         ZetteData.get(this).schedules.addSchedule(schedule, key -> {
