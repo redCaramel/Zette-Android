@@ -315,6 +315,10 @@
     <string name="hero_departing_eyebrow">출발 시간이에요</string>
     <string name="hero_departing_title">%1$s번 버스가\n%2$d분 후 도착해요!</string>
     <string name="hero_departing_now">지금 출발하세요</string>
+    <string name="hero_late_arrival">지각 예상 · %1$s 도착</string>
+    <string name="hero_no_ride">지금 탈 수 있는 차가 없어요</string>
+    <string name="hero_moving">이동 중 · %1$s 도착 예정</string>
+    <string name="hero_no_tracking">%1$s · 실시간 안내 꺼짐 (권한 확인)</string>
     <string name="hero_departing_arrival">%1$d분 후</string>
     <string name="hero_departing_walk">도보 %1$d분</string>
     <string name="hero_departing_loading">버스 도착 정보 불러오는 중…</string>

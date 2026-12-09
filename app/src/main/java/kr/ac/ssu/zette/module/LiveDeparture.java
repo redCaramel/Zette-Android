@@ -15,22 +15,42 @@ import java.util.regex.Pattern;
  * 서비스와 화면이 같은 프로세스라 메모리로 공유한다.
  */
 public final class LiveDeparture {
-    private static final Pattern POSITION = Pattern.compile("\\[(.+?)]");
-    private static final MutableLiveData<Snapshot> latest = new MutableLiveData<>();
+    private static final Pattern POSITION = Pattern.compile("\\[(\\d+번째 전)]");   // [막차]·[차고지출발] 같은 앞 괄호는 건너뛴다
+    // 여러 일정을 동시에 추적할 수 있어 일정 id(ScheduleKey.encode())별로 둔다
+    private static final java.util.Map<String, Snapshot> byEvent = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final MutableLiveData<java.util.Map<String, Snapshot>> latest =
+            new MutableLiveData<>(Collections.emptyMap());
 
     private LiveDeparture() {
     }
 
-    public static LiveData<Snapshot> observe() {
+    public static LiveData<java.util.Map<String, Snapshot>> observe() {
         return latest;
     }
 
-    static void publish(Snapshot snapshot) {
-        latest.postValue(snapshot);
+    // 위젯처럼 관찰할 수 없는 곳에서 지금 값을 읽는다
+    @androidx.annotation.Nullable
+    public static Snapshot current(String eventId) {
+        return byEvent.get(eventId);
     }
 
-    static void clear() {
-        latest.postValue(null);
+    static void publish(Snapshot snapshot) {
+        byEvent.put(snapshot.eventId, snapshot);
+        post();
+    }
+
+    static void clear(String eventId) {
+        byEvent.remove(eventId);
+        post();
+    }
+
+    static void clearAll() {
+        byEvent.clear();
+        post();
+    }
+
+    private static void post() {
+        latest.postValue(Collections.unmodifiableMap(new java.util.HashMap<>(byEvent)));
     }
 
     public static final class Bus {
@@ -87,8 +107,9 @@ public final class LiveDeparture {
             for (RealtimeTransitApi.Arrival row : itinerary.firstStop) {
                 if (row.etaSeconds == null) continue;
                 boolean bus = row.mode == RealtimeTransitApi.Mode.BUS;
-                upcoming.add(new Bus(bus ? row.busRouteName : row.lineId.substring(3) + "호선", !bus,
-                        position(row.message), row.fetchedAtMillis + row.etaSeconds * 1000L));
+                upcoming.add(new Bus(bus ? row.busRouteName : RealtimeTransitApi.subwayLineName(row.lineId), !bus,
+                        bus ? position(row.message) : row.message.isEmpty() ? null : row.message,
+                        row.fetchedAtMillis + row.etaSeconds * 1000L));
             }
         }
         long walk = itinerary == null ? -1L : itinerary.walkToStopMillis >= 0 ? itinerary.walkToStopMillis

@@ -34,6 +34,7 @@ import kr.ac.ssu.zette.dto.ScheduleStatus;
 import kr.ac.ssu.zette.module.LiveDeparture;
 import kr.ac.ssu.zette.module.MyService;
 import kr.ac.ssu.zette.ui.Loading;
+import kr.ac.ssu.zette.ui.activity.PermissionStatusActivity;
 import kr.ac.ssu.zette.ui.activity.RealtimeArrivalActivity;
 import kr.ac.ssu.zette.ui.activity.ScheduleDetailActivity;
 import kr.ac.ssu.zette.ui.adapter.ScheduleAdapter;
@@ -57,7 +58,7 @@ public class HomeFragment extends Fragment {
     private Loading.Gate firstLoad;
     // 03: 출발할 때 Hero 의 버스 도착 정보. 출발 추적 서비스가 올린 실시간 결과를 그대로 쓴다
     @Nullable
-    private LiveDeparture.Snapshot live;
+    private java.util.Map<String, LiveDeparture.Snapshot> live = java.util.Collections.emptyMap();
     // 서비스를 깨운 일정 (같은 일정으로 매 분 다시 깨우지 않게)
     @Nullable
     private ScheduleKey serviceRequestedFor;
@@ -118,8 +119,8 @@ public class HomeFragment extends Fragment {
         binding.layoutHeroCalculating.tvLoading.setText(R.string.home_hero_calculating);
         binding.layoutHeroCalculating.tvLoading.setTextColor(
                 ContextCompat.getColor(requireContext(), R.color.text_on_dark_soft));
-        LiveDeparture.observe().observe(getViewLifecycleOwner(), snapshot -> {
-            live = snapshot;
+        LiveDeparture.observe().observe(getViewLifecycleOwner(), snapshots -> {
+            live = snapshots;
             renderHero(latestSchedules);
         });
     }
@@ -214,13 +215,15 @@ public class HomeFragment extends Fragment {
                 return;
             }
             // 실시간 결과가 없으면(지원 안 되는 지역·조회 실패·추적 끝) 서비스를 한 번 깨우고, 저장된 출발 시각을 보여준다
-            if (!s.key().equals(serviceRequestedFor)) {
+            if (s.status != ScheduleStatus.MOVING && !s.key().equals(serviceRequestedFor)) {
                 serviceRequestedFor = s.key();
                 Log.d("route", "hero: " + s.key().encode() + " 출발 시각 지남, 실시간 결과 없음 → 서비스 시작 요청");
                 MyService.start(requireContext());
             }
         }
         binding.nextDepartureHero.setVisibility(View.VISIBLE);
+        binding.tvHeroDeparture.setOnClickListener(null);   // 권한 안내 상태에서만 다시 건다
+        binding.tvHeroDeparture.setClickable(false);
 
         binding.tvHeroTitle.setText(getString(R.string.home_hero_title,
                 s.arrivalTime.format(HERO_TIME_FORMAT), s.name, subjectParticle(s.name)));
@@ -232,6 +235,14 @@ public class HomeFragment extends Fragment {
         logHero(s, departure);
         binding.layoutHeroCountdown.setVisibility(calculating ? View.GONE : View.VISIBLE);
         binding.layoutHeroCalculating.getRoot().setVisibility(calculating ? View.VISIBLE : View.GONE);
+        if (s.status == ScheduleStatus.MOVING && s.expectedArrival != null) {
+            // 탑승을 감지해 하차·환승을 안내하는 중
+            binding.layoutHeroCountdown.setVisibility(View.GONE);
+            binding.layoutHeroCalculating.getRoot().setVisibility(View.GONE);
+            binding.tvHeroDeparture.setText(getString(R.string.hero_moving,
+                    s.expectedArrival.toLocalTime().format(TIME_FORMAT)));
+            return;
+        }
         if (calculating) {
             // 저장된 출발 시각이 없으면 서비스를 한 번 깨운다. 경로를 계산해 저장하고, 출발이 멀면 바로 꺼진다
             if (!s.key().equals(computeRequestedFor)) {
@@ -242,9 +253,21 @@ public class HomeFragment extends Fragment {
             binding.tvHeroDeparture.setText(R.string.home_hero_departure_calculating);
             return;
         }
+        if (state == HeroState.DEPARTING) {
+            // 출발 시각이 지났는데 실시간으로 고른 차가 없다: "0분" 대신 지금 상황을 보여준다
+            binding.layoutHeroCountdown.setVisibility(View.GONE);
+            binding.tvHeroDeparture.setText(departingStatus(requireContext(), s, live.get(s.key().encode())));
+            return;
+        }
         binding.tvHeroLeftTime.setText(formatLeft(Duration.between(now, departure)));
-        binding.tvHeroDeparture.setText(getString(R.string.calendar_departure,
-                departure.toLocalTime().format(TIME_FORMAT)));
+        String departAt = getString(R.string.calendar_departure, departure.toLocalTime().format(TIME_FORMAT));
+        // 권한이 모자라면 출발 전 실시간 추적 없이 예상 시각으로만 알린다. 사용자가 알 수 있게 표시하고 권한 화면으로 보낸다
+        boolean tracking = PermissionStatusActivity.locationAccess(requireContext()) == PermissionStatusActivity.LocationAccess.ALWAYS
+                && PermissionStatusActivity.exactAlarmAllowed(requireContext());
+        binding.tvHeroDeparture.setText(tracking ? departAt : getString(R.string.hero_no_tracking, departAt));
+        binding.tvHeroDeparture.setOnClickListener(tracking ? null
+                : v -> startActivity(new Intent(requireContext(), PermissionStatusActivity.class)));
+        binding.tvHeroDeparture.setClickable(!tracking);
     }
 
     // Hero 출발 시각 상태가 바뀔 때만 남긴다 (매 분 다시 그려도 반복하지 않게)
@@ -262,9 +285,27 @@ public class HomeFragment extends Fragment {
 
     @Nullable
     private LiveDeparture.Snapshot liveFor(@Nullable Schedule s) {
-        LiveDeparture.Snapshot snapshot = live;
-        return s != null && snapshot != null && snapshot.target != null
-                && snapshot.eventId.equals(s.key().encode()) ? snapshot : null;
+        return catchable(s == null ? null : live.get(s.key().encode()));
+    }
+
+    // 아직 탈 수 있는 차가 있는 실시간 결과만 (Hero·위젯 공용). 도착 시각이 지난 차는 "0분 후 도착"에 멈추므로 뺀다
+    @Nullable
+    public static LiveDeparture.Snapshot catchable(@Nullable LiveDeparture.Snapshot snapshot) {
+        return snapshot != null && snapshot.target != null
+                && snapshot.target.arriveAtMillis > System.currentTimeMillis() ? snapshot : null;
+    }
+
+    // 출발 시각이 지났는데 탈 차가 없을 때 문구 (Hero·위젯 공용)
+    @NonNull
+    public static String departingStatus(@NonNull Context context, @NonNull Schedule s,
+                                         @Nullable LiveDeparture.Snapshot snapshot) {
+        if (s.status == ScheduleStatus.LATE && s.expectedArrival != null) {
+            return context.getString(R.string.hero_late_arrival, s.expectedArrival.toLocalTime().format(TIME_FORMAT));
+        }
+        // 탈 차가 이미 지나갔고 새 실시간 결과를 기다리는 중
+        if (snapshot != null && snapshot.target != null) return context.getString(R.string.hero_departing_loading);
+        if (snapshot != null) return context.getString(R.string.hero_no_ride);
+        return context.getString(R.string.hero_departing_now);
     }
 
     // 출발할 때 Hero. 실시간으로 고른 탈 차를 보여준다 (03-L)
@@ -305,7 +346,8 @@ public class HomeFragment extends Fragment {
 
     @NonNull
     private String formatLeft(@NonNull Duration left) {
-        long minutes = Math.max(0, left.toMinutes());
+        // 올림: 출발 1분 미만 남았을 때 "0분" 대신 "1분" (출발 시각이 되면 Hero 가 출발 상태로 바뀐다)
+        long minutes = Math.max(0, (left.getSeconds() + 59) / 60);
         return minutes >= 60
                 ? getString(R.string.home_left_hours_minutes, (int) (minutes / 60), (int) (minutes % 60))
                 : getString(R.string.home_left_minutes, (int) minutes);
@@ -325,7 +367,7 @@ public class HomeFragment extends Fragment {
         super.onDestroyView();
         serviceRequestedFor = null;
         computeRequestedFor = null;
-        live = null;
+        live = java.util.Collections.emptyMap();
         firstLoad.cancel();
         binding = null;
         scheduleAdapter = null;

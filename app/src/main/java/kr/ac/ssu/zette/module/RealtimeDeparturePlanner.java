@@ -6,6 +6,7 @@ import kr.ac.ssu.zette.route.RouteResult;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -79,13 +80,18 @@ final class RealtimeDeparturePlanner {
         boolean[] boardNow = {false};
         FirstStop firstStop = new FirstStop();
         Long departure = latestDeparture(route, rows, now, event.start - event.bufferMillis, rides, boardNow, firstStop);
-        boolean late = departure != null && departure == Long.MIN_VALUE;
-        if (late) {
+        boolean late = false;
+        if (departure != null && departure == Long.MIN_VALUE) {
+            // 출발 마감이 지났으면 지금 걸어가 탈 수 있는 가장 빠른 차로 안내하고,
+            // 그 차로 약속 시각(여유 시간 제외)까지 못 가는 경우에만 지각으로 본다
             rides.clear();
             firstStop = new FirstStop();
             EventItinerary.Ride ride = nextRide(route, rows, now, firstStop);
             departure = ride == null ? null : Math.max(now, ride.boardAt - firstStop.walkMillis - STOP_SLACK);
-            if (ride != null) rides.add(ride);
+            if (ride != null) {
+                rides.add(ride);
+                late = arrivalAt(route, rides) > event.start;
+            }
             boardNow[0] = true;
         }
         android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: " + counts + "→ " + (departure == null ? "탈 차 정보 없음"
@@ -138,10 +144,36 @@ final class RealtimeDeparturePlanner {
                         + (catchFrom - now) / 1000 + "초 뒤부터 탈 수 있음 · " + why);
                 return null;
             }
-            String line = best.mode == RealtimeTransitApi.Mode.BUS ? best.busRouteName : best.lineId.substring(3) + "호선";
+            String line = best.mode == RealtimeTransitApi.Mode.BUS ? best.busRouteName : RealtimeTransitApi.subwayLineName(best.lineId);
             return new EventItinerary.Ride(segment, line, bestAt, bestAt, false);
         }
         return null;
+    }
+
+    // 환승: 이 구간 승차 정류장에 catchFrom 이후 오는 가장 빠른 차 (정보 없으면 null)
+    EventItinerary.Ride nextVehicle(RouteResult.Segment segment, long catchFrom, long deadline)
+            throws InterruptedException {
+        List<RealtimeTransitApi.Arrival> rows;
+        try {
+            rows = arrivals(segment, new HashMap<>(), new HashMap<>())
+                    .get(Math.max(0L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+        } catch (ExecutionException | TimeoutException e) {
+            return null;
+        }
+        RealtimeTransitApi.Arrival best = null;
+        long bestAt = Long.MAX_VALUE;
+        for (RealtimeTransitApi.Arrival row : rows) {
+            if (row.etaSeconds == null || !matchesSegment(segment, row)) continue;
+            long at = row.fetchedAtMillis + row.etaSeconds * 1000L;
+            if (at >= catchFrom && at < bestAt) {
+                best = row;
+                bestAt = at;
+            }
+        }
+        if (best == null) return null;
+        String line = best.mode == RealtimeTransitApi.Mode.BUS ? best.busRouteName
+                : RealtimeTransitApi.subwayLineName(best.lineId);
+        return new EventItinerary.Ride(segment, line, bestAt, bestAt, false);
     }
 
     // latestDeparture가 채우는 첫 정류장 정보 (화면 표시용)
@@ -249,7 +281,7 @@ final class RealtimeDeparturePlanner {
                 }
                 RealtimeTransitApi.Arrival row = byTime.get(board);
                 String line = row.mode == RealtimeTransitApi.Mode.BUS ? row.busRouteName
-                        : row.lineId.substring(3) + "호선";
+                        : RealtimeTransitApi.subwayLineName(row.lineId);
                 rides.add(new EventItinerary.Ride(segment, line, board, board, false));
                 latest = board;
                 stopSlack = STOP_SLACK;
@@ -293,7 +325,7 @@ final class RealtimeDeparturePlanner {
             }
         }
         String line = row.mode == RealtimeTransitApi.Mode.BUS ? row.busRouteName
-                : row.lineId.substring(3) + "호선";
+                : RealtimeTransitApi.subwayLineName(row.lineId);
         return new EventItinerary.Ride(segment, line, at, at, forecast);
     }
 
@@ -364,23 +396,66 @@ final class RealtimeDeparturePlanner {
                             }))
                     .thenCompose(matches -> {
                         String arsId = matchingBusStop(segment, matches);
-                        if (arsId == null) {
+                        if (arsId != null) return busArrivals(arsId, stations);
+                        // 카카오 이름에 (중)·(5번승강장)이 붙거나 같은 이름 정류장이 여럿이면
+                        // 가까운 같은 이름 정류장들 중 다음 정류장(nxtStn)이 경로와 같은 쪽의 도착 정보만 쓴다
+                        List<String> near = sameNameStops(segment, matches);
+                        if (near.isEmpty() || segment.stopNames.size() < 2) {
                             android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: 정류장 \"" + name + "\" 매칭 실패 (주변 정류장 " + matches.size() + "개)");
-                            return CompletableFuture.completedFuture(Collections.emptyList());
+                            return CompletableFuture.completedFuture(Collections.<RealtimeTransitApi.Arrival>emptyList());
                         }
-                        synchronized (stations) {
-                            return stations.computeIfAbsent("BUS|" + arsId,
-                                    ignored -> api.getBusArrivals(arsId, null));
-                        }
+                        String next = stationName(segment.stopNames.get(1));
+                        List<CompletableFuture<List<RealtimeTransitApi.Arrival>>> each = new ArrayList<>();
+                        for (String id : near) each.add(busArrivals(id, stations).exceptionally(error -> Collections.emptyList()));
+                        return CompletableFuture.allOf(each.toArray(new CompletableFuture<?>[0])).thenApply(ignored -> {
+                            List<RealtimeTransitApi.Arrival> rows = new ArrayList<>();
+                            for (CompletableFuture<List<RealtimeTransitApi.Arrival>> f : each) {
+                                for (RealtimeTransitApi.Arrival row : f.join()) {
+                                    if (stationName(row.destination).equals(next)) rows.add(row);
+                                }
+                            }
+                            android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: 정류장 \"" + name + "\" 다음 정류장 \""
+                                    + segment.stopNames.get(1) + "\"로 찾음 (후보 " + near.size() + "곳, 도착 " + rows.size() + "건)");
+                            return rows;
+                        });
                     }).exceptionally(error -> Collections.emptyList());
         }
         if ("SUBWAY".equals(segment.type) && api.hasSubwayKey()) {
             synchronized (stations) {
-                return stations.computeIfAbsent("SUBWAY|" + name, key ->
-                        api.getSubwayArrivals(name, null, null).exceptionally(error -> Collections.emptyList()));
+                // API 역 이름은 "교대"처럼 괄호가 없기도, "숭실대입구(살피재)"처럼 있기도 하다: 뗀 이름 → 없으면 원래 이름
+                String base = stationName(name);
+                String station = "이수".equals(base) ? "총신대입구(이수)" : base;
+                return stations.computeIfAbsent("SUBWAY|" + station, key -> api.getSubwayArrivals(station, null, null)
+                        .thenCompose(rows -> rows.isEmpty() && !station.equals(name)
+                                ? api.getSubwayArrivals(name, null, null)
+                                : CompletableFuture.completedFuture(rows))
+                        .exceptionally(error -> Collections.emptyList()));
             }
         }
         return CompletableFuture.completedFuture(Collections.emptyList());
+    }
+
+    private CompletableFuture<List<RealtimeTransitApi.Arrival>> busArrivals(String arsId,
+            Map<String, CompletableFuture<List<RealtimeTransitApi.Arrival>>> stations) {
+        synchronized (stations) {
+            return stations.computeIfAbsent("BUS|" + arsId, ignored -> api.getBusArrivals(arsId, null));
+        }
+    }
+
+    // 괄호·"역"을 뗀 이름이 같은 주변 정류장, 가까운 순 최대 3곳 (조회 수 제한)
+    static List<String> sameNameStops(RouteResult.Segment segment, List<RealtimeTransitApi.BusStop> stops) {
+        String board = stationName(segment.boardStopName);
+        List<RealtimeTransitApi.BusStop> same = new ArrayList<>();
+        for (RealtimeTransitApi.BusStop stop : stops) {
+            if (stationName(stop.name).equals(board)) same.add(stop);
+        }
+        if (segment.startLng != null && segment.startLat != null) {
+            same.sort(Comparator.comparingDouble(stop -> !Double.isFinite(stop.longitude) ? Double.MAX_VALUE
+                    : KakaoRouteParser.distanceM(segment.startLng, segment.startLat, stop.longitude, stop.latitude)));
+        }
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < Math.min(3, same.size()); i++) ids.add(same.get(i).arsId);
+        return ids;
     }
 
     private static String matchingBusStop(RouteResult.Segment segment, List<RealtimeTransitApi.BusStop> stops) {
@@ -415,10 +490,9 @@ final class RealtimeDeparturePlanner {
                     && stationName(row.terminalName).equals(stationName(segment.stopNames.get(i)))) return false;
         }
         if (row.mode == RealtimeTransitApi.Mode.BUS) {
-            String actual = normalized(row.busRouteName);
+            String actual = busLine(row.busRouteName);
             return "BUS".equals(segment.type) && !actual.isEmpty()
-                    && segment.lineNames.stream().anyMatch(name -> normalized(name)
-                            .replace("(심야)", "").equals(actual.replace("(심야)", "")));
+                    && segment.lineNames.stream().anyMatch(name -> busLine(name).equals(actual));
         }
         if (!"SUBWAY".equals(segment.type) || segment.stopNames.size() < 2) return false;
         String expectedNext = stationName(segment.stopNames.get(1));
@@ -428,13 +502,20 @@ final class RealtimeDeparturePlanner {
                 || expectedNext.isEmpty() || !expectedNext.equals(stationName(
                         destination.substring(separator + 1, destination.length() - 2)))) return false;
         if (!row.trainType.isEmpty() && !"일반".equals(row.trainType)) return false;
-        return segment.lineNames.stream().anyMatch(name ->
-                normalized(name).matches("[1-9]호선")
-                        && ("100" + normalized(name).charAt(0)).equals(row.lineId));
+        // 1~9호선 외 신분당선·수인분당선 등도 노선 이름으로 맞춘다
+        String line = normalized(RealtimeTransitApi.subwayLineName(row.lineId));
+        return segment.lineNames.stream().anyMatch(name -> normalized(name).equals(line));
     }
 
-    private static String stationName(String name) {
-        return normalized(name).replaceFirst("역$", "");
+    // 비교용 역 이름: 카카오 "교대(법원.검찰청)"·"서울역" → "교대"·"서울". API "총신대입구(이수)"는 카카오 7호선 "이수"와 같게
+    static String stationName(String name) {
+        return normalized(name).replace("총신대입구(이수)", "이수")
+                .replaceAll("\\(.*?\\)", "").replaceFirst("역$", "");
+    }
+
+    // 카카오 "8541(공휴일제외)"·"1900(평일)"·"N16(심야)" → 서울 API 노선 이름 "8541"·"1900"·"N16"
+    static String busLine(String name) {
+        return normalized(name).replaceAll("\\(.*?\\)", "");
     }
 
     private static String normalized(String text) {

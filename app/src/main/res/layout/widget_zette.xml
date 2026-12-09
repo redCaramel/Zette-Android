@@ -45,6 +45,7 @@
             android:textSize="18sp"
             android:textStyle="bold" />
         <TextView
+            android:id="@+id/tv_until"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
@@ -53,6 +54,7 @@
             android:textSize="12sp" />
 
         <LinearLayout
+            android:id="@+id/layout_left"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:baselineAligned="true"

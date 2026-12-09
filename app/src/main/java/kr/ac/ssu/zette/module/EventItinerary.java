@@ -54,7 +54,9 @@ final class EventItinerary {
 
     static EventItinerary estimate(RouteResult route, long departAt) {
         List<Ride> rides = new ArrayList<>();
-        long at = departAt + route.walkToFirstStopSec * 1000L;
+        long travel = CheckerThread.estimateTravelMillis(route);
+        // 정류장 대기 여유만큼 첫 탑승이 늦다
+        long at = departAt + route.walkToFirstStopSec * 1000L + (travel - route.totalTimeSec * 1000L);
         for (RouteResult.Segment segment : route.getSegments()) {
             if ("BUS".equals(segment.type) || "SUBWAY".equals(segment.type)) {
                 String line = segment.lineNames.isEmpty() ? null : String.join(", ", segment.lineNames);
@@ -62,6 +64,6 @@ final class EventItinerary {
             }
             at += segment.durationSec * 1000L;
         }
-        return new EventItinerary(route, departAt + route.totalTimeSec * 1000L, rides);
+        return new EventItinerary(route, departAt + travel, rides);
     }
 }

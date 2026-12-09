@@ -62,6 +62,11 @@ final class DepartureNotifier {
         return true;
     }
 
+    // 떠 있는 알림을 덮어쓰면 setOnlyAlertOnce 때문에 울리지 않는다. 새로 울려야 할 때 먼저 지운다
+    static void cancel(Context context, String occurrence) {
+        context.getSystemService(NotificationManager.class).cancel(occurrence, NOTIFICATION_ID);
+    }
+
     static PendingIntent openApp(Context context, int requestCode) {
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch == null) return null;

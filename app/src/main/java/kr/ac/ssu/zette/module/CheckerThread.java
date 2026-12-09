@@ -123,7 +123,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         }
 
         // 설정 기준으로 가장 좋은 경로. 같으면 빠른 경로
-        static kr.ac.ssu.zette.route.RouteResult preferred(List<kr.ac.ssu.zette.route.RouteResult> routes, Schedule.RouteType type) {
+        public static kr.ac.ssu.zette.route.RouteResult preferred(List<kr.ac.ssu.zette.route.RouteResult> routes, Schedule.RouteType type) {
             java.util.Comparator<kr.ac.ssu.zette.route.RouteResult> byTime = java.util.Comparator.comparingInt(r -> r.totalTimeSec);
             java.util.Comparator<kr.ac.ssu.zette.route.RouteResult> order = type == Schedule.RouteType.MinWalk
                     ? java.util.Comparator.<kr.ac.ssu.zette.route.RouteResult>comparingLong(RouteResult::walkSec).thenComparing(byTime)
@@ -209,54 +209,68 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     @Override
     public void run() {
         try {
-            // 알림을 보냈어도 버스를 탈 때까지는 다시 추적한다 (화면에서 서비스를 다시 깨운 경우)
-            // 이미 추적 중인 일정은 건너뛰고 그다음 일정의 출발 시각을 계산한다
-            Event event = scan(context, System.currentTimeMillis(), null, true, e -> !hasCaller(e.id));
-            if (event == null) {
-                Log.d(ROUTE_LOG, "checker: 추적할 다음 일정 없음 (예약 켜짐·장소 있음·미완료·미알림 일정이 7일 안에 없음)");
-                return;
-            }
-            Log.d(ROUTE_LOG, "checker: 다음 일정 " + event.id + " \"" + event.title + "\" 약속 " + toLocal(event.start)
-                    + " · 저장된 이동 " + (event.travelMillis == null ? "없음" : event.travelMillis / 60_000L + "분"));
-            if (hasCaller(event.id)) {
-                Log.d(ROUTE_LOG, "checker: " + event.id + " 이미 추적 중");
-                return;
-            }
-            if (routes != null && CallerThread.wasNotified(context, event)) {
-                if (!CallerThread.following(context, event, System.currentTimeMillis())) {
-                    Log.d(ROUTE_LOG, "checker: " + event.id + " 이미 알림 보냄, 추적 시간도 지남");
+            // 예상 출발이 이른 순으로, 추적을 시작해야 하는 일정을 모두 시작한다 (약속은 늦어도 출발이 이른 일정을 놓치지 않게)
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            Location origin = null;
+            for (int round = 0; round < MAX_EVENTS_PER_CHECK; round++) {
+                // 알림을 보냈어도 버스를 탈 때까지는 다시 추적한다 (화면에서 서비스를 다시 깨운 경우)
+                // 이미 추적 중인 일정은 건너뛰고 그다음 일정의 출발 시각을 계산한다
+                Event event = scan(context, System.currentTimeMillis(), null, true,
+                        e -> !hasCaller(e.id) && !seen.contains(e.id));
+                if (event == null) {
+                    Log.d(ROUTE_LOG, "checker: 추적할 다음 일정 없음 (예약 켜짐·장소 있음·미완료·미알림 일정이 7일 안에 없음)");
                     return;
                 }
-                Log.d(ROUTE_LOG, "checker: " + event.id + " 알림 후 추적 시간 안 → 이어서 추적");
-            }
+                seen.add(event.id);
+                Log.d(ROUTE_LOG, "checker: 다음 일정 " + event.id + " \"" + event.title + "\" 약속 " + toLocal(event.start)
+                        + " · 저장된 이동 " + (event.travelMillis == null ? "없음" : event.travelMillis / 60_000L + "분"));
+                if (routes != null && CallerThread.wasNotified(context, event)) {
+                    // 탑승해 하차 안내까지 끝낸 일정을 다시 추적하면 목적지 근처에서 새 버스를 띄운다
+                    if (event.status == ScheduleStatus.MOVING) {
+                        Log.d(ROUTE_LOG, "checker: " + event.id + " 이미 탑승함 → 다시 추적 안 함");
+                        continue;
+                    }
+                    if (!CallerThread.following(context, event, System.currentTimeMillis())) {
+                        Log.d(ROUTE_LOG, "checker: " + event.id + " 이미 알림 보냄, 추적 시간도 지남");
+                        continue;
+                    }
+                    Log.d(ROUTE_LOG, "checker: " + event.id + " 알림 후 추적 시간 안 → 이어서 추적");
+                }
 
-            GpsReader.Result gps = gpsReader.read(GPS_TIMEOUT);
-            if (Thread.currentThread().isInterrupted()) return;
-            if (!gps.isSuccess()) {
-                Log.w(ROUTE_LOG, "checker: 위치 조회 실패, 코드 " + gps.code + " → 경로 계산 안 함");
-                return;
-            }
-            if (routes == null) {
-                Log.d(TAG, "위치와 다음 방문 일정 조회 완료");
-                return;
-            }
+                if (origin == null) {   // 위치는 한 번만 읽어 여러 일정에 쓴다
+                    GpsReader.Result gps = gpsReader.read(GPS_TIMEOUT);
+                    if (Thread.currentThread().isInterrupted()) return;
+                    if (!gps.isSuccess()) {
+                        Log.w(ROUTE_LOG, "checker: 위치 조회 실패, 코드 " + gps.code + " → 경로 계산 안 함");
+                        return;
+                    }
+                    if (routes == null) {
+                        Log.d(TAG, "위치와 다음 방문 일정 조회 완료");
+                        return;
+                    }
+                    origin = gps.location;
+                }
 
-            Location origin = gps.location;
-            long now = System.currentTimeMillis();
-            if (now >= event.start) return;
-            Log.d(ROUTE_LOG, "checker: 경로 요청 (" + origin.getLatitude() + ", " + origin.getLongitude()
-                    + ") → \"" + event.destination + "\" (" + event.destLat + ", " + event.destLng + ")");
-            RouteResult result = routes.find(origin.getLongitude(), origin.getLatitude(),
-                    event.destLng, event.destLat, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS)
-                    .prefer(event.routeType);
-            long resolvedAt = System.currentTimeMillis();
-            Log.d(ROUTE_LOG, "checker: 경로 응답 " + (resolvedAt - now) + "ms, 이동 " + result.totalTimeSec / 60 + "분");
-            if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {
-                Plan plan = selectCallerPlan(event, result, resolvedAt);
-                Log.d(ROUTE_LOG, "checker: 예상 출발 " + (plan == null ? "없음" : toLocal(plan.departAtMillis)));
-                saveComputed(context, event, plan, null, resolvedAt);
-                if (shouldStartCaller(plan, result, resolvedAt, event.bufferMillis)) {
+                long now = System.currentTimeMillis();
+                if (now >= event.start) continue;
+                Log.d(ROUTE_LOG, "checker: 경로 요청 (" + origin.getLatitude() + ", " + origin.getLongitude()
+                        + ") → \"" + event.destination + "\" (" + event.destLat + ", " + event.destLng + ")");
+                RouteResult result = routes.find(origin.getLongitude(), origin.getLatitude(),
+                        event.destLng, event.destLat, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS)
+                        .prefer(event.routeType);
+                long resolvedAt = System.currentTimeMillis();
+                Log.d(ROUTE_LOG, "checker: 경로 응답 " + (resolvedAt - now) + "ms, 이동 " + result.totalTimeSec / 60 + "분");
+                if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {
+                    Plan plan = selectCallerPlan(event, result, resolvedAt);
+                    Log.d(ROUTE_LOG, "checker: 예상 출발 " + (plan == null ? "없음" : toLocal(plan.departAtMillis)));
+                    saveComputed(context, event, plan, null, resolvedAt);
+                    if (!shouldStartCaller(plan, result, resolvedAt, event.bufferMillis)) {
+                        // 이 일정도 아직 멀면 출발이 더 늦은 다음 일정들은 볼 필요 없다
+                        Log.d(ROUTE_LOG, "checker: " + event.id + " 아직 추적 시작 전");
+                        return;
+                    }
                     startCaller(event, plan);
+                    Log.d(ROUTE_LOG, "checker: " + event.id + " 추적 시작 → 다음 일정 확인");
                 }
             }
         } catch (InterruptedException e) {
@@ -321,9 +335,20 @@ public final class CheckerThread implements Runnable, AutoCloseable {
 
     static Plan selectCallerPlan(Event event, RouteResult result, long earliest) {
         if (result.primaryRoute == null) return selectPlan(event, result, earliest);
-        long departure = event.start - event.bufferMillis - result.totalTimeSec * 1000L;
+        long departure = event.start - event.bufferMillis - estimateTravelMillis(result.primaryRoute);
         return new Plan(event.id, event.title, event.start, departure, true, result.transit,
                 result.alternatives, EventItinerary.estimate(result.primaryRoute, departure));
+    }
+
+    /**
+     * 실시간 정보 없이 잡는 이동 시간. 카카오 소요시간에 실시간 계산과 같은 정류장 대기 여유를 더한다
+     * (빼면 예상 출발이 실시간 출발보다 늘 늦어 알람 직후 지각으로 바뀐다).
+     */
+    public static long estimateTravelMillis(kr.ac.ssu.zette.route.RouteResult route) {
+        for (kr.ac.ssu.zette.route.RouteResult.Segment segment : route.getSegments()) {
+            if (!"WALKING".equals(segment.type)) return route.totalTimeSec * 1000L + RealtimeDeparturePlanner.STOP_SLACK;
+        }
+        return route.totalTimeSec * 1000L;
     }
 
     static Plan selectPlan(Event event, RouteResult result, long earliest) {
@@ -406,6 +431,24 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         return parts.isEmpty() ? "도보" : String.join(" → ", parts);
     }
 
+    // 한 번 확인에서 경로를 조회할 일정 수 상한 (카카오·서울 API 호출 제한)
+    private static final int MAX_EVENTS_PER_CHECK = 5;
+
+    // 저장된 이동 시간으로 잡은 예상 출발 (모르면 90분 가정). 다음 일정·알람 순서의 기준
+    static long departureOf(Event event) {
+        return event.start - event.bufferMillis
+                - (event.travelMillis != null ? event.travelMillis : DepartureAlarm.UNKNOWN_TRAVEL);
+    }
+
+    // 예상 출발이 가장 이른 일정. 같으면 앞의(약속이 이른) 일정
+    static Event earliestDeparture(List<Event> events) {
+        Event best = null;
+        for (Event event : events) {
+            if (best == null || departureOf(event) < departureOf(best)) best = event;
+        }
+        return best;
+    }
+
     static LocalDateTime toLocal(long millis) {
         return LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneId.systemDefault());
     }
@@ -426,17 +469,21 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             java.util.function.Predicate<Event> accept) {
         ScheduleRepository schedules = ZetteData.get(context).schedules;
         LocalDate today = LocalDate.now();
+        List<Event> candidates = new ArrayList<>();
         for (int day = 0; day <= LOOKAHEAD_DAYS; day++) {
             for (Schedule schedule : schedules.getSchedulesOn(today.plusDays(day))) {
                 Event event = Event.of(schedule);
                 if (event == null || event.start < now) continue;
                 // 다음 일정을 찾을 때는 이미 알린 회차를 건너뛴다
-                if (eventId == null ? event.eligibleForDeparture && (!CallerThread.wasNotified(context, event)
-                        || following && CallerThread.following(context, event, now)) && accept.test(event)
-                        : eventId.equals(event.id)) return event;
+                if (eventId != null) {
+                    if (eventId.equals(event.id)) return event;
+                } else if (event.eligibleForDeparture && (!CallerThread.wasNotified(context, event)
+                        || following && CallerThread.following(context, event, now)) && accept.test(event)) {
+                    candidates.add(event);
+                }
             }
         }
-        return null;
+        return earliestDeparture(candidates);
     }
 
     static final class Event {

@@ -26,7 +26,7 @@ public final class DepartureAlarm extends BroadcastReceiver {
     // 실시간 조회 30분 + GPS·경로 조회 여유
     static final long LEAD = TimeUnit.MINUTES.toMillis(35);
     // 계산 결과가 아직 없을 때 넉넉히 잡는 이동 시간 (깨어난 서비스가 다시 맞춘다)
-    private static final long UNKNOWN_TRAVEL = TimeUnit.MINUTES.toMillis(90);
+    static final long UNKNOWN_TRAVEL = TimeUnit.MINUTES.toMillis(90);
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     /** 일정이 바뀌거나 앱을 열 때 호출한다. */
@@ -60,7 +60,7 @@ public final class DepartureAlarm extends BroadcastReceiver {
 
         boolean exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms();
         long travel = next.travelMillis != null ? next.travelMillis : UNKNOWN_TRAVEL;
-        long departure = next.start - next.bufferMillis - travel;
+        long departure = CheckerThread.departureOf(next);
         boolean track = canTrack(context);
         Log.d(CheckerThread.ROUTE_LOG, "alarm: " + next.id + " 이동 " + (next.travelMillis == null
                 ? "모름(90분 가정)" : travel / 60_000L + "분") + ", 정확한 알람 " + exact + ", 추적 가능 " + track);

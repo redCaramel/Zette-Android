@@ -97,10 +97,9 @@ public class MyService extends Service {
         }
 
         Log.d(CheckerThread.ROUTE_LOG, "service: 시작 (startId " + startId + ")");
-        if (!checkerStarted) {
-            checkerStarted = true;
-            requestCheck();
-        }
+        // 이미 켜져 있어도 다시 확인한다 (다른 일정 추적 중에 화면이 새 일정 계산을 요청한 경우)
+        checkerStarted = true;
+        requestCheck();
 
         return START_STICKY;
     }
@@ -127,7 +126,7 @@ public class MyService extends Service {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager != null) manager.cancelAll();
         CallerThread.clearNotified(context);
-        LiveDeparture.clear();
+        LiveDeparture.clearAll();
     }
 
     private void requestCheck() {

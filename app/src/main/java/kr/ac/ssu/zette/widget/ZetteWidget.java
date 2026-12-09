@@ -28,6 +28,8 @@ import kr.ac.ssu.zette.R;
 import kr.ac.ssu.zette.data.local.ZetteData;
 import kr.ac.ssu.zette.data.local.ZetteDatabase;
 import kr.ac.ssu.zette.dto.Schedule;
+import kr.ac.ssu.zette.dto.ScheduleStatus;
+import kr.ac.ssu.zette.module.LiveDeparture;
 import kr.ac.ssu.zette.ui.activity.MainActivity;
 import kr.ac.ssu.zette.ui.activity.RealtimeArrivalActivity;
 import kr.ac.ssu.zette.ui.fragment.HomeFragment;
@@ -92,9 +94,12 @@ public class ZetteWidget extends AppWidgetProvider {
     private static RemoteViews render(@NonNull Context context, @NonNull HeroState state,
                                       @Nullable Schedule s, @NonNull LocalDateTime now) {
         RemoteViews v = new RemoteViews(context.getPackageName(), R.layout.widget_zette);
-        v.setViewVisibility(R.id.layout_upcoming, state == HeroState.UPCOMING ? View.VISIBLE : View.GONE);
-        v.setViewVisibility(R.id.layout_departing, state == HeroState.DEPARTING ? View.VISIBLE : View.GONE);
         boolean empty = s == null;
+        LiveDeparture.Snapshot snapshot = empty ? null : LiveDeparture.current(s.key().encode());
+        // Hero 처럼 실시간으로 탈 차가 정해졌으면 출발 시각 전이라도 그 차를 보여준다
+        LiveDeparture.Snapshot live = HomeFragment.catchable(snapshot);
+        v.setViewVisibility(R.id.layout_upcoming, !empty && live == null ? View.VISIBLE : View.GONE);
+        v.setViewVisibility(R.id.layout_departing, live != null ? View.VISIBLE : View.GONE);
         v.setViewVisibility(R.id.layout_empty, empty ? View.VISIBLE : View.GONE);
 
         if (empty) {
@@ -106,14 +111,17 @@ public class ZetteWidget extends AppWidgetProvider {
         v.setOnClickPendingIntent(R.id.widget_root, openRealtime(context, s));
         String place = s.place != null ? s.place.name : "";
 
-        if (state == HeroState.DEPARTING) {
-            // TODO - api연결 구현: 실시간 버스 도착 정보 (지금은 홈 Hero 와 같은 샘플)
-            String bus = context.getString(R.string.detail_sample_bus_number);
-            int arrivalMinutes = 8;
-            v.setTextViewText(R.id.tv_dep_title, context.getString(R.string.hero_departing_title, bus, arrivalMinutes));
+        if (live != null) {
+            // 분은 서비스가 새 결과를 올릴 때(약 1분마다) 다시 그린다
+            LiveDeparture.Bus target = live.target;
+            int arrivalMinutes = (int) Math.max(0, (target.arriveAtMillis - System.currentTimeMillis() + 59_999) / 60_000);
+            v.setTextViewText(R.id.tv_dep_title, context.getString(target.subway
+                    ? R.string.hero_departing_title_subway : R.string.hero_departing_title, target.line, arrivalMinutes));
             v.setTextViewText(R.id.tv_dep_arrival, context.getString(R.string.hero_departing_arrival, arrivalMinutes));
-            v.setTextViewText(R.id.tv_dep_stop, context.getString(R.string.realtime_sample_stop));
-            v.setTextViewText(R.id.tv_dep_walk, context.getString(R.string.hero_departing_walk, 4));
+            v.setTextViewText(R.id.tv_dep_stop, live.boardStop);
+            v.setTextViewText(R.id.tv_dep_walk, live.walkMillis >= 0
+                    ? context.getString(R.string.hero_departing_walk, (int) ((live.walkMillis + 59_999) / 60_000))
+                    : context.getString(R.string.home_hero_departure_calculating));
             return v;
         }
 
@@ -121,7 +129,17 @@ public class ZetteWidget extends AppWidgetProvider {
                 s.arrivalTime.format(TITLE_TIME), s.name, HomeFragment.subjectParticle(s.name)));
         v.setTextViewText(R.id.tv_place, place);
         LocalDateTime departure = s.computed != null ? s.computed.expectedDeparture : null;
-        if (departure == null) {
+        // 이동 중이거나 출발 시각이 지났으면 남은 시간 대신 지금 상황 문구만 (Hero 와 같음)
+        boolean moving = s.status == ScheduleStatus.MOVING && s.expectedArrival != null;
+        boolean statusOnly = moving || (state == HeroState.DEPARTING && departure != null);
+        v.setViewVisibility(R.id.tv_until, statusOnly ? View.GONE : View.VISIBLE);
+        v.setViewVisibility(R.id.layout_left, statusOnly ? View.GONE : View.VISIBLE);
+        if (moving) {
+            v.setTextViewText(R.id.tv_departure, context.getString(R.string.hero_moving,
+                    s.expectedArrival.toLocalTime().format(TIME)));
+        } else if (statusOnly) {
+            v.setTextViewText(R.id.tv_departure, HomeFragment.departingStatus(context, s, snapshot));
+        } else if (departure == null) {
             // 계산 결과가 아직 없으면 홈 Hero 처럼 "계산 중"
             v.setViewVisibility(R.id.tv_left, View.VISIBLE);
             v.setViewVisibility(R.id.ch_left, View.GONE);
@@ -148,6 +166,13 @@ public class ZetteWidget extends AppWidgetProvider {
             if (arrival.isBefore(next)) next = arrival;
             LocalDateTime departure = nearest.computed != null ? nearest.computed.expectedDeparture : null;
             if (departure != null && departure.isAfter(now) && departure.isBefore(next)) next = departure;
+            // 탈 차가 지나가면 "0분 후 도착"에 멈추지 않게 그때 다시 그린다 (새 결과가 늦을 때)
+            LiveDeparture.Snapshot live = HomeFragment.catchable(LiveDeparture.current(nearest.key().encode()));
+            if (live != null) {
+                LocalDateTime passed = LocalDateTime.ofInstant(
+                        java.time.Instant.ofEpochMilli(live.target.arriveAtMillis), ZoneId.systemDefault());
+                if (passed.isBefore(next)) next = passed;
+            }
         }
         long at = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() + 1000;
 

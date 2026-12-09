@@ -5,11 +5,19 @@ import android.content.SharedPreferences;
 import android.location.Location;
 import android.util.Log;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+
+import kr.ac.ssu.zette.data.local.ZetteData;
+import kr.ac.ssu.zette.dto.ScheduleKey;
+import kr.ac.ssu.zette.dto.ScheduleStatus;
+import kr.ac.ssu.zette.route.KakaoRouteParser;
+import kr.ac.ssu.zette.route.RouteResult;
+import kr.ac.ssu.zette.widget.ZetteWidget;
 
 /** 한 일정의 출발 계획을 다시 계산하고 알림을 한 번 보낸다. 알림·출발이 끝나면 스레드도 끝난다. */
 public final class CallerThread extends Thread {
@@ -46,6 +54,11 @@ public final class CallerThread extends Thread {
     private boolean boardNow;
     // 실시간 조회를 시작할 때 고른 경로
     private String fixedRoute;
+    // 탑승 감지용 직전 위치 (정확하고 새것만), 그 위치가 찍힌 시각, 쓸 위치가 없던 확인 횟수
+    private Location lastFix;
+    private long lastFixAt;
+    private int missedFixes;
+    private android.os.PowerManager.WakeLock wake;
 
     CallerThread(Context context, GpsReader gpsReader, CheckerThread.RouteSource routes,
             CheckerThread.Event event, CheckerThread.Plan plan, RealtimeTransitApi realtime,
@@ -69,10 +82,18 @@ public final class CallerThread extends Thread {
 
     @Override
     public void run() {
+        // 화면이 꺼져 CPU 가 잠들면 1분 간격 재계산과 출발 알림 시각이 밀린다. 추적하는 동안만 깨워 둔다
+        android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
+        wake = power == null ? null : power.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "zette:caller");
+        if (wake != null) wake.setReferenceCounted(false);   // 탑승 뒤 다시 잡으면 시간만 늘린다
         try {
+            // shortcut: 시작 때의 약속 시각 + 1분까지만 잡는다. 추적 중 약속이 늦춰지면 그 뒤는 잠들 수 있음
+            if (wake != null) wake.acquire(Math.max(MINUTE, event.start - System.currentTimeMillis() + MINUTE));
             track();
         } finally {
-            LiveDeparture.clear();
+            if (wake != null && wake.isHeld()) wake.release();
+            LiveDeparture.clear(event.id);
+            refreshWidget();
             onFinished.accept(this);
         }
     }
@@ -116,10 +137,25 @@ public final class CallerThread extends Thread {
                 }
 
                 long checkStartedAt = now;
-                recalculate(event.start);
+                GpsReader.Result gps = null;
+                if (updating) {
+                    // 알림 후: 탔으면 경로를 다시 찾지 않고 하차·환승 안내로 넘어간다
+                    gps = gpsReader.read(Math.min(CheckerThread.GPS_TIMEOUT, Math.max(1L, event.start - now)));
+                    if (isInterrupted()) return;
+                    if (boarded(gps, System.currentTimeMillis())) {
+                        ride(System.currentTimeMillis());
+                        return;
+                    }
+                }
+                boolean refreshed = recalculate(event.start, gps);
                 now = System.currentTimeMillis();
-                CheckerThread.saveComputed(context, event, plan, noOnTimeRoute, now);
-                if (plan != null) LiveDeparture.publish(LiveDeparture.from(event.id, plan, live, noOnTimeRoute, now));
+                // 알림 후에는 지각 여부를 바꾸지 않는다 (탑승을 못 알아챘으면 차 안 위치로 계산해 지각으로 오판한다)
+                CheckerThread.saveComputed(context, event, plan, updating ? null : noOnTimeRoute, now);
+                // 갱신에 실패하면(GPS·경로 실패) 지난 차를 새 결과처럼 다시 올리지 않는다. 화면은 updatedAt 으로 오래됨을 안다
+                if (plan != null && refreshed) {
+                    LiveDeparture.publish(LiveDeparture.from(event.id, plan, live, noOnTimeRoute, now));
+                    refreshWidget();
+                }
                 synchronized (refreshLock) {
                     if (isInterrupted()) return;
                     if (refreshRequested) {
@@ -155,19 +191,24 @@ public final class CallerThread extends Thread {
         }
     }
 
-    private void recalculate(long deadline) throws InterruptedException {
+    // gps: 이미 읽은 위치 (null 이면 여기서 읽는다)
+    private boolean recalculate(long deadline, GpsReader.Result gps) throws InterruptedException {
         try {
             long remaining = deadline - System.currentTimeMillis();
-            if (remaining <= 0) return;
-            GpsReader.Result gps = gpsReader.read(Math.min(CheckerThread.GPS_TIMEOUT, remaining));
+            if (remaining <= 0) return false;
+            if (gps == null) gps = gpsReader.read(Math.min(CheckerThread.GPS_TIMEOUT, remaining));
             if (isInterrupted()) throw new InterruptedException();
             if (!gps.isSuccess()) {
                 Log.w(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 위치 조회 실패, 코드 " + gps.code + " → 이번 실시간 갱신 건너뜀");
-                return;
+                return false;
             }
             Location origin = gps.location;
+            if (usable(origin)) {
+                lastFix = origin;
+                lastFixAt = fixTime(origin);
+            }
             long now = System.currentTimeMillis();
-            if (now >= deadline) return;
+            if (now >= deadline) return false;
 
             CheckerThread.RouteResult route = routes.find(origin.getLongitude(),
                     origin.getLatitude(), event.destLng, event.destLat, now, event.start)
@@ -184,21 +225,20 @@ public final class CallerThread extends Thread {
                 noOnTimeRoute = false;
                 live = false;
                 boardNow = false;
-                return;
+                return true;
             }
             RealtimeDeparturePlanner.Selection selection = realtimePlanner.select(event, route,
                     Math.min(deadline, now + REALTIME_TIMEOUT), fixedRoute);
             noOnTimeRoute = selection.allRoutesBlocked;
             Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 실시간 결과 " + (selection.plan != null
                     ? "탈 차 있음, 출발 " + CheckerThread.toLocal(selection.plan.departAtMillis)
-                    + (selection.allRoutesBlocked ? " (지각)" : "")
-                    : selection.allRoutesBlocked ? "지각, 탈 수 있는 차 정보 없음" : "도착 정보 없음"));
+                    + (selection.allRoutesBlocked ? " (지각)" : "") : "탈 수 있는 차 정보 없음"));
             if (selection.plan != null) {
                 plan = selection.plan;
                 live = true;
                 boardNow = selection.boardNow;
                 if (fixedRoute == null) fixedRoute = RealtimeDeparturePlanner.signature(plan.itinerary.route);
-                return;
+                return true;
             }
             if (noOnTimeRoute || plan == null || estimate.departAtMillis < plan.departAtMillis) {
                 // 실시간 응답이 없을 때는 시각을 앞당길 수 있지만 기존 알림을 미루지 않는다.
@@ -206,8 +246,140 @@ public final class CallerThread extends Thread {
             }
             live = false;
             boardNow = false;
+            return true;
         } catch (ExecutionException | TimeoutException | RuntimeException e) {
             Log.w(CheckerThread.ROUTE_LOG, "caller: 경로 재계산 실패 (" + e.getClass().getSimpleName() + ")", e);
+            return false;
+        }
+    }
+
+    // 알림 후 탑승 감지: 버스는 이동 속도·방향으로, 지하철은 역 근처에서 위치가 끊긴 것으로 본다
+    // shortcut: 알림 전에 미리 타고 떠난 경우는 감지하지 않는다 (알림 후 추적 안에서만 본다)
+    private boolean boarded(GpsReader.Result gps, long now) {
+        // 부정확한(셀 기반)·오래된 위치는 "위치 없음"으로 센다
+        Location at = gps.isSuccess() && usable(gps.location) ? gps.location : null;
+        missedFixes = at == null ? missedFixes + 1 : 0;
+        EventItinerary itinerary = plan == null ? null : plan.itinerary;
+        if (itinerary == null || itinerary.rides.isEmpty() || lastFix == null) return false;
+        EventItinerary.Ride first = itinerary.rides.get(0);
+        RouteResult.Segment s = first.segment;
+        if (s.startLng == null || s.startLat == null || s.endLng == null || s.endLat == null) return false;
+        if (at != null) {
+            return RideGuide.movedLikeRiding(fixTime(at), first.boardAt, lastFixAt, lastFix.getLongitude(),
+                    lastFix.getLatitude(), at.getLongitude(), at.getLatitude(), s.endLng, s.endLat);
+        }
+        // 역 근처 건물에 들어가 한 번 끊긴 것과 구분하려고 두 번 연속일 때만
+        return "SUBWAY".equals(s.type) && missedFixes >= RideGuide.UNDERGROUND_MISSES
+                && RideGuide.wentUnderground(now, first.boardAt,
+                        lastFix.getLongitude(), lastFix.getLatitude(), s.startLng, s.startLat);
+    }
+
+    private static boolean usable(Location location) {
+        return location != null && RideGuide.usableFix(location.hasAccuracy(), location.getAccuracy(),
+                (android.os.SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1_000_000L);
+    }
+
+    // 위치가 찍힌 시각 (읽은 시각이 아니라)
+    private static long fixTime(Location location) {
+        return System.currentTimeMillis()
+                - (android.os.SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1_000_000L;
+    }
+
+    // 탑승 뒤: 경로를 다시 찾지 않고 정해 둔 구간을 따라 내리기 전·환승 때 알린다
+    // shortcut: 환승한 차를 실제로 탔는지는 보지 않는다 (놓치면 하차 알림이 늦어지고, 버스는 위치로 일부 보정)
+    private void ride(long now) throws InterruptedException {
+        EventItinerary itinerary = plan.itinerary;
+        EventItinerary.Ride first = itinerary.rides.get(0);
+        List<RouteResult.Segment> segments = itinerary.route.getSegments();
+        int index = segments.indexOf(first.segment);
+        long boardedAt = Math.min(now, Math.max(first.boardAt, now - MINUTE));
+        long outerWalk = itinerary.route.totalTimeSec;
+        for (RouteResult.Segment segment : segments) outerWalk -= segment.durationSec;
+        long finalWalk = Math.max(0L, outerWalk - Math.max(0, itinerary.route.walkToFirstStopSec)) * 1000L;
+        long arrival = boardedAt + finalWalk;
+        for (int i = index; i < segments.size(); i++) arrival += segments.get(i).durationSec * 1000L;
+
+        Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 탑승 감지 (" + first.line + ", "
+                + first.segment.boardStopName + ") → 하차·환승 안내, 도착 예정 " + CheckerThread.toLocal(arrival));
+        LiveDeparture.clear(event.id);
+        markMoving(arrival);
+        refreshWidget();
+        if (wake != null) wake.acquire(Math.max(MINUTE, arrival - now + 30 * MINUTE));
+
+        long startAt = boardedAt;
+        for (int i = index; i < segments.size(); i++) {
+            RouteResult.Segment segment = segments.get(i);
+            if ("WALKING".equals(segment.type)) continue;
+            long off = waitForAlight(segment, startAt + segment.durationSec * 1000L);
+            if (off == Long.MIN_VALUE) return;
+            long walk = 0L;
+            int next = i + 1;
+            while (next < segments.size() && "WALKING".equals(segments.get(next).type)) {
+                walk += segments.get(next++).durationSec * 1000L;
+            }
+            String message;
+            if (next >= segments.size()) {
+                message = segment.alightStopName + "에서 내리세요"
+                        + (walk + finalWalk > 0 ? " · 목적지까지 걸어서 약 " + minutes(walk + finalWalk) + "분" : "");
+            } else {
+                RouteResult.Segment transfer = segments.get(next);
+                EventItinerary.Ride vehicle = realtimePlanner == null ? null : realtimePlanner.nextVehicle(
+                        transfer, off + walk, System.currentTimeMillis() + REALTIME_TIMEOUT);
+                String line = vehicle != null ? vehicle.line : String.join("·", transfer.lineNames);
+                message = segment.alightStopName + "에서 내려 " + (walk > 0 ? "걸어서 " + minutes(walk) + "분, " : "")
+                        + ("BUS".equals(transfer.type) ? line + "번 버스" : line) + " 환승"
+                        + (vehicle != null ? " · " + minutes(Math.max(0L, vehicle.boardAt - System.currentTimeMillis())) + "분 뒤 도착" : "");
+                startAt = vehicle != null ? vehicle.boardAt : off + walk;
+            }
+            DepartureNotifier.cancel(context, plan.occurrenceId());
+            DepartureNotifier.show(context, plan.occurrenceId(), "곧 내려요", message, false);
+            Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 하차 안내: " + message);
+            i = next - 1;
+        }
+    }
+
+    // 하차 알림 시각까지 기다리고 내릴 시각(어림)을 돌려준다. 일정이 꺼지거나 지워지면 MIN_VALUE
+    private long waitForAlight(RouteResult.Segment segment, long alightAt) throws InterruptedException {
+        while (true) {
+            if (isInterrupted()) throw new InterruptedException();
+            long now = System.currentTimeMillis();
+            if (now < event.start) {
+                CheckerThread.Event current = CheckerThread.readTrackedEvent(context, now, event);
+                if (current == null || !current.eligibleForDeparture) return Long.MIN_VALUE;
+            }
+            // 하차 10분 전부터 1분마다 위치로 보정한다 (지하에서는 위치가 없어 시각으로만)
+            if (now < alightAt - 10 * MINUTE) {
+                waitForRefresh(alightAt - 10 * MINUTE - now);
+                continue;
+            }
+            GpsReader.Result gps = gpsReader.read(CheckerThread.GPS_TIMEOUT);
+            now = System.currentTimeMillis();
+            Double distance = gps.isSuccess() && usable(gps.location) && segment.endLng != null && segment.endLat != null
+                    ? KakaoRouteParser.distanceM(gps.location.getLongitude(), gps.location.getLatitude(),
+                            segment.endLng, segment.endLat) : null;
+            if (RideGuide.alightDue(now, alightAt, distance)) {
+                boolean early = distance != null && distance <= RideGuide.ALIGHT_NEAR_M;
+                return early ? Math.min(alightAt, now + RideGuide.ALIGHT_LEAD) : Math.max(alightAt, now);
+            }
+            waitForRefresh(MINUTE);
+        }
+    }
+
+    // 위젯은 실시간 결과를 관찰하지 못해서 바뀔 때마다 다시 그린다
+    private void refreshWidget() {
+        try {
+            ZetteWidget.update(context);
+        } catch (RuntimeException e) {
+            Log.w(CheckerThread.ROUTE_LOG, "caller: 위젯 갱신 실패", e);
+        }
+    }
+
+    private void markMoving(long arrival) {
+        try {
+            ZetteData.get(context).scheduleSource().updateStatus(ScheduleKey.decode(event.id),
+                    ScheduleStatus.MOVING, CheckerThread.toLocal(arrival));
+        } catch (RuntimeException e) {
+            Log.w(CheckerThread.ROUTE_LOG, "caller: 이동 중 상태 저장 실패", e);
         }
     }
 

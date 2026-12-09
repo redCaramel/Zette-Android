@@ -69,7 +69,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
     private LocalTime lastUpdated;
     private ScheduleKey key;
     @Nullable
-    private LiveDeparture.Snapshot live;
+    private java.util.Map<String, LiveDeparture.Snapshot> live = java.util.Collections.emptyMap();
 
     @NonNull
     public static Intent intent(@NonNull Context context, @NonNull ScheduleKey key) {
@@ -107,8 +107,8 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
             if (online && showingError && mode == Mode.REALTIME) loadArrivals();
         });
 
-        LiveDeparture.observe().observe(this, snapshot -> {
-            live = snapshot;
+        LiveDeparture.observe().observe(this, snapshots -> {
+            live = snapshots;
             renderLive();
         });
 
@@ -264,8 +264,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
 
     @Nullable
     private LiveDeparture.Snapshot liveForThis() {
-        LiveDeparture.Snapshot s = live;
-        return s != null && key != null && s.eventId.equals(key.encode()) ? s : null;
+        return key == null ? null : live.get(key.encode());
     }
 
     private static boolean isStale(@NonNull LiveDeparture.Snapshot s) {

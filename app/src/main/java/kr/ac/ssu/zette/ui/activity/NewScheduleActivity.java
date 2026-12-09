@@ -93,6 +93,9 @@ public class NewScheduleActivity extends AppCompatActivity {
     // 예상 경로 카드에 보여준 소요 시간. 저장할 때 일정의 계산 결과로 같이 넣는다
     @Nullable
     private Integer estimatedMinutes;
+    // 마지막 경로 응답. 경로 설정 칩을 바꾸면 다시 부르지 않고 여기서 고른다
+    @Nullable
+    private RouteResult lastRoute;
 
     protected LocalDate date;
     protected LocalTime arrivalTime;
@@ -406,6 +409,12 @@ public class NewScheduleActivity extends AppCompatActivity {
         binding.chipBuffer10.setText(getString(R.string.new_schedule_buffer_minutes, 10));
 
         // 없음/5/10 칩을 고르면 그 값이 적용값. [직접 정하기]는 다이얼로그에서 적용해야 바뀐다 (Figma 15-2·15-3)
+        binding.chipGroupRouteType.setOnCheckedStateChangeListener((group, ids) -> {
+            RouteResult route = lastRoute;
+            if (route == null) return;
+            estimatedMinutes = minutesFor(route);
+            setEstimatedRoute(estimatedMinutes);
+        });
         binding.chipGroupArrivalBuffer.setOnCheckedStateChangeListener((group, ids) -> {
             int checked = group.getCheckedChipId();
             if (checked == R.id.chip_buffer_none) appliedBuffer = 0;
@@ -575,6 +584,7 @@ public class NewScheduleActivity extends AppCompatActivity {
     protected void loadEstimatedRoute() {
         int request = ++estimateRequest;
         estimatedMinutes = null;
+        lastRoute = null;
         Place place = selectedPlace;
         if (place == null) return;
         boolean supported = supportsRealtime(place);
@@ -596,7 +606,8 @@ public class NewScheduleActivity extends AppCompatActivity {
                     @Override
                     public void onSuccess(RouteResult result) {
                         if (isDestroyed() || request != estimateRequest) return;
-                        estimatedMinutes = (result.totalTimeSec + 59) / 60;
+                        lastRoute = result;
+                        estimatedMinutes = minutesFor(result);
                         Log.d(TAG, "예상 경로 응답 #" + request + ": " + estimatedMinutes + "분 · " + result);
                         setEstimatedRoute(estimatedMinutes);
                     }
@@ -609,6 +620,15 @@ public class NewScheduleActivity extends AppCompatActivity {
                         setEstimatedRoute(null);
                     }
                 });
+    }
+
+    // 서비스와 같은 기준: 경로 설정으로 고른 경로 + 정류장 대기 여유
+    private int minutesFor(@NonNull RouteResult result) {
+        java.util.List<RouteResult> all = new java.util.ArrayList<>();
+        all.add(result);
+        all.addAll(result.getAlternatives());
+        RouteResult chosen = kr.ac.ssu.zette.module.CheckerThread.RouteResult.preferred(all, getSelectedRouteType());
+        return (int) ((kr.ac.ssu.zette.module.CheckerThread.estimateTravelMillis(chosen) + 59_999L) / 60_000L);
     }
 
     public void setEstimatedRoute(@Nullable Integer travelMinutes) {
