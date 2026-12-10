@@ -86,7 +86,7 @@ public class KakaoRouteRepository {
                         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
                         RouteResult r = KakaoRouteParser.pickBest(res.body(),
                                 startLng, startLat, endLng, endLat, hour);
-                        if (r == null) cb.onError("경로 없음 (status=" + res.body().status + ")");
+                        if (r == null) cb.onError(NO_TRANSIT_ROUTE + " (status=" + res.body().status + ")");
                         else cb.onSuccess(r);
                     }
                     @Override
@@ -121,6 +121,9 @@ public class KakaoRouteRepository {
 
     /** 출발·도착 시각 계산에 더하는 여유시간 (기본 0분) */
     public static final long BUFFER_MILLIS = 0L;
+    /** 대중교통 경로를 먼저 찾고, 없으면(너무 가까움 등) 도보 경로를 돌려준다 */
+    public static final String TRANSIT_OR_WALK = "TRANSIT_OR_WALK";
+    private static final String NO_TRANSIT_ROUTE = "경로 없음";
 
     /**
      * 이동수단에 따라 알맞은 API 호출. 팀원은 이것만 쓰면 됩니다.
@@ -131,7 +134,7 @@ public class KakaoRouteRepository {
      * 소요시간은 result.totalTimeSec (카카오 소요시간, 여유시간 미포함).
      * 둘 다 null이거나 둘 다 값이 있으면 API를 호출하지 않고 onError.
      *
-     * @param mode            "WALK" 또는 "TRANSIT"
+     * @param mode            "WALK", "TRANSIT" 또는 TRANSIT_OR_WALK
      * @param departureMillis 출발 시각 (epoch 밀리초) 또는 null
      * @param arrivalMillis   도착 시각 (epoch 밀리초) 또는 null
      */
@@ -155,7 +158,21 @@ public class KakaoRouteRepository {
             public void onError(String message) { cb.onError(message); }
         };
         if ("WALK".equals(mode)) getWalkRoute(startLng, startLat, endLng, endLat, withTimes);
-        else getTransitRoute(startLng, startLat, endLng, endLat, withTimes);
+        else if (TRANSIT_OR_WALK.equals(mode)) {
+            getTransitRoute(startLng, startLat, endLng, endLat, new RouteCallback() {
+                @Override
+                public void onSuccess(RouteResult r) { withTimes.onSuccess(r); }
+                @Override
+                public void onError(String message) {
+                    // 너무 가까워 대중교통 경로가 없을 때만 도보로 (네트워크·키 오류는 그대로 알린다)
+                    if (message != null && message.startsWith(NO_TRANSIT_ROUTE)) {
+                        getWalkRoute(startLng, startLat, endLng, endLat, withTimes);
+                    } else {
+                        withTimes.onError(message);
+                    }
+                }
+            });
+        } else getTransitRoute(startLng, startLat, endLng, endLat, withTimes);
     }
 
     private static void applyTimes(RouteResult route, Long departureMillis, Long arrivalMillis) {

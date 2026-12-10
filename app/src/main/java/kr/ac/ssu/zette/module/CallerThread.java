@@ -32,6 +32,8 @@ public final class CallerThread extends Thread {
     private static final long RETRY_INTERVAL = MINUTE;
     // 예상 출발 30분 전부터 1분마다 실시간 도착 정보를 본다
     private static final long REALTIME_WINDOW = 30 * MINUTE;
+    // 출발 시각보다 이만큼 먼저 알린다 (나갈 준비 시간)
+    static final long NOTICE = 5 * MINUTE;
     private static final long REALTIME_TIMEOUT = 12_000L;
     // 알림 뒤에도 버스를 탈 때까지 실시간 정보를 갱신한다 (알림 시각 + 30분, 약속 시각을 넘지 않음)
     static final long FOLLOW_MAX = 30 * MINUTE;
@@ -105,7 +107,8 @@ public final class CallerThread extends Thread {
                 long now = System.currentTimeMillis();
                 CheckerThread.Event updated = CheckerThread.readTrackedEvent(context, now, event);
                 if (updated == null) return;
-                if (updated.start != event.start || !Objects.equals(updated.destination, event.destination)
+                if (updated.start != event.start || updated.bufferMillis != event.bufferMillis
+                        || !Objects.equals(updated.destination, event.destination)
                         || updated.destLng != event.destLng || updated.destLat != event.destLat) {
                     plan = null;
                     noOnTimeRoute = false;
@@ -152,7 +155,9 @@ public final class CallerThread extends Thread {
                 // 알림 후에는 지각 여부를 바꾸지 않는다 (탑승을 못 알아챘으면 차 안 위치로 계산해 지각으로 오판한다)
                 CheckerThread.saveComputed(context, event, plan, updating ? null : noOnTimeRoute, now);
                 // 갱신에 실패하면(GPS·경로 실패) 지난 차를 새 결과처럼 다시 올리지 않는다. 화면은 updatedAt 으로 오래됨을 안다
-                if (plan != null && refreshed) {
+                // 도보 경로는 탈 차가 없어 올리지 않는다 (Hero 가 "탈 수 있는 차 없음" 대신 "지금 출발하세요"를 보이게)
+                boolean walkOnly = plan != null && plan.itinerary != null && "WALK".equals(plan.itinerary.route.mode);
+                if (plan != null && refreshed && !walkOnly) {
                     LiveDeparture.publish(LiveDeparture.from(event.id, plan, live, noOnTimeRoute, now));
                     refreshWidget();
                 }
@@ -170,8 +175,8 @@ public final class CallerThread extends Thread {
                     }
                 }
                 long nextCheck = checkStartedAt + checkDelay(plan, checkStartedAt);
-                if (!live && plan != null && plan.departAtMillis > now) {
-                    nextCheck = Math.min(nextCheck, plan.departAtMillis);
+                if (!live && plan != null && plan.departAtMillis - NOTICE > now) {
+                    nextCheck = Math.min(nextCheck, plan.departAtMillis - NOTICE);
                 }
                 waitForRefresh(Math.min(nextCheck, event.start) - now);
             } catch (InterruptedException e) {
@@ -217,9 +222,11 @@ public final class CallerThread extends Thread {
             now = System.currentTimeMillis();
             CheckerThread.Plan estimate = CheckerThread.selectCallerPlan(event, route, now);
             boolean inWindow = estimate != null && estimate.departAtMillis - now <= REALTIME_WINDOW;
-            if (realtimePlanner == null || route.primaryRoute == null || !inWindow || now >= deadline) {
+            boolean walkOnly = route.primaryRoute != null && "WALK".equals(route.primaryRoute.mode);
+            if (realtimePlanner == null || route.primaryRoute == null || walkOnly || !inWindow || now >= deadline) {
                 Log.d(CheckerThread.ROUTE_LOG, "caller: " + event.id + " 실시간 조회 안 함 ("
                         + (realtimePlanner == null ? "실시간 키 없음" : route.primaryRoute == null ? "대중교통 경로 없음"
+                        : walkOnly ? "도보 경로"
                         : !inWindow ? "출발 30분 전 아님" : "약속 시각 지남") + ")");
                 plan = estimate;
                 noOnTimeRoute = false;
@@ -406,11 +413,11 @@ public final class CallerThread extends Thread {
                 || occurrence.equals(state.getString(LEGACY_SENT, ""));
     }
 
-    // 실시간: 다음 버스로는 늦을 때 바로. 예상 기준: 출발 시각에. 제시간 경로 없음: 바로.
+    // 실시간: 다음 버스로는 늦을 때 바로. 그 밖엔 출발 5분 전에. 제시간 경로 없음: 바로.
     private boolean notifyIfDue(long now) {
         synchronized (refreshLock) {
             if (isInterrupted() || refreshRequested || plan == null || now >= event.start) return false;
-            boolean due = noOnTimeRoute || live && boardNow || now >= plan.departAtMillis;
+            boolean due = noOnTimeRoute || live && boardNow || now >= plan.departAtMillis - NOTICE;
             return due && sendNotification(now, false);
         }
     }
@@ -488,7 +495,10 @@ public final class CallerThread extends Thread {
                 : "약 " + minutes(untilDeparture) + "분 뒤 출발하세요";
         EventItinerary.Ride ride = live && plan.itinerary != null
                 && !plan.itinerary.rides.isEmpty() ? plan.itinerary.rides.get(0) : null;
-        if (ride == null) return "예상 경로 기준 · " + leave + ".";
+        if (ride == null) {
+            boolean walk = plan.itinerary != null && "WALK".equals(plan.itinerary.route.mode);
+            return (walk ? "도보 경로 기준 · " : "예상 경로 기준 · ") + leave + ".";
+        }
         String line = "BUS".equals(ride.segment.type) ? ride.line + "번 버스" : ride.line;
         return leave + " · " + line + " " + minutes(Math.max(0L, ride.boardAt - now)) + "분 뒤 도착";
     }

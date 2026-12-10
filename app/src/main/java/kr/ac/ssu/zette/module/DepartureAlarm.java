@@ -69,9 +69,10 @@ public final class DepartureAlarm extends BroadcastReceiver {
             Log.d(CheckerThread.ROUTE_LOG, "alarm: 서비스 깨우기 " + CheckerThread.toLocal(at));
             set(alarms, true, at, pending(context, ACTION_WAKE, null));
         } else if (next.travelMillis != null) {
-            Log.d(CheckerThread.ROUTE_LOG, "alarm: 추적 불가, 예상 알림만 " + CheckerThread.toLocal(Math.max(now + minDelay, departure)));
-            // 추적할 수 없으면 저장된 예상 경로로 출발 시각에 한 번만 알린다
-            set(alarms, exact, Math.max(now + minDelay, departure), pending(context, ACTION_ESTIMATE, next.id));
+            long at = Math.max(now + minDelay, departure - CallerThread.NOTICE);
+            Log.d(CheckerThread.ROUTE_LOG, "alarm: 추적 불가, 예상 알림만 " + CheckerThread.toLocal(at));
+            // 추적할 수 없으면 저장된 예상 경로로 출발 5분 전에 한 번만 알린다
+            set(alarms, exact, at, pending(context, ACTION_ESTIMATE, next.id));
         }
     }
 
@@ -138,7 +139,9 @@ public final class DepartureAlarm extends BroadcastReceiver {
         if (event == null || !event.eligibleForDeparture || CallerThread.wasNotified(context, event)) return;
         String occurrence = event.id + ":" + event.start;
         String title = event.title == null ? "출발 알림" : event.title;
-        if (DepartureNotifier.show(context, occurrence, title, "예상 경로 기준 · 지금 출발하세요.", false)) {
+        long left = CheckerThread.departureOf(event) - System.currentTimeMillis();
+        String leave = left <= 0L ? "지금 출발하세요" : "약 " + (left + 59_999L) / 60_000L + "분 뒤 출발하세요";
+        if (DepartureNotifier.show(context, occurrence, title, "예상 경로 기준 · " + leave + ".", false)) {
             // 앱을 열면 이 시각까지 서비스가 이어서 실시간 버스를 보여준다
             long follow = Math.min(event.start, System.currentTimeMillis() + CallerThread.FOLLOW_MAX);
             CallerThread.markNotified(context, occurrence, event.start, follow, follow);

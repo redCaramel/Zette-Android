@@ -27,7 +27,8 @@ final class KakaoTransitRouteSource extends TransitRouteSource {
             double originLng, double originLat, double destinationLng, double destinationLat) {
         CompletableFuture<CheckerThread.RouteResult> route = new CompletableFuture<>();
         // 조회 시각을 기준으로 예상 도착 시각까지 계산한다.
-        repository.getRoute("TRANSIT", originLng, originLat, destinationLng, destinationLat,
+        repository.getRoute(KakaoRouteRepository.TRANSIT_OR_WALK,
+                originLng, originLat, destinationLng, destinationLat,
                 System.currentTimeMillis(), null,
                 new RouteCallback() {
                     @Override

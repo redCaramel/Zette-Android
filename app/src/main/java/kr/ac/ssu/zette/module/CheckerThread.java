@@ -353,7 +353,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
 
     static Plan selectPlan(Event event, RouteResult result, long earliest) {
         if (result.trips == null) {
-            long departAt = event.start - result.totalTimeSec * 1000L;
+            long departAt = event.start - event.bufferMillis - result.totalTimeSec * 1000L;
             return new Plan(event.id, event.title, event.start, departAt, true, result.transit,
                     result.alternatives);
         }
@@ -361,7 +361,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
         Trip latest = null;
         for (Trip trip : result.trips) {
             if (trip.departAtMillis >= earliest && trip.arriveAtMillis >= trip.departAtMillis
-                    && trip.arriveAtMillis <= event.start
+                    && trip.arriveAtMillis <= event.start - event.bufferMillis
                     && (latest == null || trip.departAtMillis > latest.departAtMillis
                     || (trip.departAtMillis == latest.departAtMillis
                     && trip.arriveAtMillis < latest.arriveAtMillis))) {
@@ -460,8 +460,10 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     }
 
     // 추적 중인 일정의 최신 상태 (예약 해제돼도 돌려준다, 삭제·지남은 null)
-    static Event readTrackedEvent(Context context, long now, Event event) {
-        return scan(context, now, event.id, false, e -> true);
+    static Event readTrackedEvent(Context context, long now, Event previous) {
+        Schedule schedule = ZetteData.get(context).scheduleSource().get(ScheduleKey.decode(previous.id));
+        Event event = schedule == null ? null : Event.of(schedule);
+        return event != null && event.start > now ? event : null;
     }
 
     // following: 알림 후 추적 시간 안의 회차도 다음 일정으로 본다 (알람 예약에는 쓰지 않음, 다시 알리지 않게)
@@ -523,7 +525,10 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             if (s.date == null || s.arrivalTime == null) return null;
             long start = LocalDateTime.of(s.date, s.arrivalTime)
                     .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-            boolean hasPlace = s.place != null;
+            // 좌표가 비었거나 범위를 벗어나면 경로를 못 구하므로 장소 없음으로 본다
+            boolean hasPlace = s.place != null && Double.isFinite(s.place.lat)
+                    && Double.isFinite(s.place.lng) && Math.abs(s.place.lat) <= 90
+                    && Math.abs(s.place.lng) <= 180;
             String name = hasPlace && s.place.name != null ? s.place.name.trim() : "";
             return new Event(s.key().encode(), s.name, name,
                     hasPlace ? s.place.lng : 0, hasPlace ? s.place.lat : 0, hasPlace, start,
