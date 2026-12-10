@@ -54,7 +54,7 @@ public final class CallerThread extends Thread {
     // plan이 실시간 도착 정보로 계산됐는지, 그중 당장 오는 버스를 타야 하는지
     private boolean live;
     private boolean boardNow;
-    // 실시간 조회를 시작할 때 고른 경로
+    // 알림으로 안내한 경로 (그 전에는 매번 가장 늦게 출발해도 되는 경로를 새로 고른다)
     private String fixedRoute;
     // 탑승 감지용 직전 위치 (정확하고 새것만), 그 위치가 찍힌 시각, 쓸 위치가 없던 확인 횟수
     private Location lastFix;
@@ -217,8 +217,7 @@ public final class CallerThread extends Thread {
 
             CheckerThread.RouteResult route = routes.find(origin.getLongitude(),
                     origin.getLatitude(), event.destLng, event.destLat, now, event.start)
-                    .get(Math.min(CheckerThread.ROUTE_TIMEOUT, deadline - now), TimeUnit.MILLISECONDS)
-                    .prefer(event.routeType);
+                    .get(Math.min(CheckerThread.ROUTE_TIMEOUT, deadline - now), TimeUnit.MILLISECONDS);
             now = System.currentTimeMillis();
             CheckerThread.Plan estimate = CheckerThread.selectCallerPlan(event, route, now);
             boolean inWindow = estimate != null && estimate.departAtMillis - now <= REALTIME_WINDOW;
@@ -244,7 +243,6 @@ public final class CallerThread extends Thread {
                 plan = selection.plan;
                 live = true;
                 boardNow = selection.boardNow;
-                if (fixedRoute == null) fixedRoute = RealtimeDeparturePlanner.signature(plan.itinerary.route);
                 return true;
             }
             if (noOnTimeRoute || plan == null || estimate.departAtMillis < plan.departAtMillis) {
@@ -427,6 +425,8 @@ public final class CallerThread extends Thread {
         String title = event.title == null ? "출발 알림" : event.title;
         if (!DepartureNotifier.show(context, occurrence, title, message(now), silent)) return false;
         if (!silent) {
+            // 알림으로 안내한 경로는 그 뒤 실시간 재계산에서도 바꾸지 않는다
+            if (plan.itinerary != null) fixedRoute = RealtimeDeparturePlanner.signature(plan.itinerary.route);
             long cap = Math.min(event.start, now + FOLLOW_MAX);
             long until = followUntil(plan, cap);
             markNotified(context, occurrence, event.start, until, cap);

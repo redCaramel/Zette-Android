@@ -26,7 +26,6 @@ import kr.ac.ssu.zette.data.local.SettingsStore;
 import kr.ac.ssu.zette.data.local.ZetteData;
 import kr.ac.ssu.zette.dto.Place;
 import kr.ac.ssu.zette.dto.Routine;
-import kr.ac.ssu.zette.dto.Schedule;
 
 // 새 일정 폼을 그대로 쓰고, 날짜 대신 반복(요일/매월)을 받아 루틴으로 저장한다 (Figma 15·16)
 public class NewRoutineActivity extends NewScheduleActivity {
@@ -208,16 +207,10 @@ public class NewRoutineActivity extends NewScheduleActivity {
 
     private void renderDefaultNote() {
         Settings settings = SettingsStore.getInstance(this).get();
-        int routeLabel = settings.defaultRouteType == Schedule.RouteType.MinWalk
-                ? R.string.setting_route_type_min_walk
-                : settings.defaultRouteType == Schedule.RouteType.MinTransfer
-                ? R.string.setting_route_type_min_transfer
-                : R.string.setting_route_type_min_time;
         String bufferLabel = settings.defaultArrivalBufferMinutes > 0
                 ? getString(R.string.setting_arrival_buffer_value, settings.defaultArrivalBufferMinutes)
                 : getString(R.string.setting_arrival_buffer_none);
-        binding.tvRouteNote.setText(getString(R.string.new_routine_default_note,
-                getString(routeLabel), bufferLabel));
+        binding.tvRouteNote.setText(getString(R.string.new_routine_default_note, bufferLabel));
     }
 
     private static boolean anySelected(boolean[] days) {

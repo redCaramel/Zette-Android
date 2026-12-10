@@ -20,9 +20,7 @@ import java.util.function.IntConsumer;
 import kr.ac.ssu.zette.R;
 import kr.ac.ssu.zette.databinding.DialogBufferCustomBinding;
 import kr.ac.ssu.zette.databinding.DialogBufferDefaultBinding;
-import kr.ac.ssu.zette.databinding.DialogRouteTypeBinding;
 import kr.ac.ssu.zette.databinding.ViewBufferStepperBinding;
-import kr.ac.ssu.zette.dto.Schedule;
 
 // 경로 설정 다이얼로그: 도착 여유 직접 정하기 (Figma 15-2), 설정의 기본 도착 여유 (17-2)·기본 경로 기준 (17-1)
 public final class BufferDialogs {
@@ -88,30 +86,6 @@ public final class BufferDialogs {
         b.btnConfirm.setOnClickListener(v -> {
             dialog.dismiss();
             onConfirm.accept(chosen[0] < 0 ? value[0] : chosen[0]);
-        });
-        dialog.show();
-    }
-
-    // 설정의 기본 경로 기준 (Figma 17-1): 최소 시간 / 최소 도보 / 최소 환승
-    public static void showRouteType(@NonNull Context context, @NonNull Schedule.RouteType current,
-                                     @NonNull Consumer<Schedule.RouteType> onConfirm) {
-        DialogRouteTypeBinding b = DialogRouteTypeBinding.inflate(LayoutInflater.from(context));
-        Schedule.RouteType[] chosen = {current};
-        Runnable render = () -> {
-            select(b.optionTime, b.radioTime, chosen[0] == Schedule.RouteType.MinTime);
-            select(b.optionWalk, b.radioWalk, chosen[0] == Schedule.RouteType.MinWalk);
-            select(b.optionTransfer, b.radioTransfer, chosen[0] == Schedule.RouteType.MinTransfer);
-        };
-        b.optionTime.setOnClickListener(v -> { chosen[0] = Schedule.RouteType.MinTime; render.run(); });
-        b.optionWalk.setOnClickListener(v -> { chosen[0] = Schedule.RouteType.MinWalk; render.run(); });
-        b.optionTransfer.setOnClickListener(v -> { chosen[0] = Schedule.RouteType.MinTransfer; render.run(); });
-        render.run();
-
-        AlertDialog dialog = DeleteConfirmDialog.cardDialog(context, b.getRoot());
-        b.btnCancel.setOnClickListener(v -> dialog.dismiss());
-        b.btnConfirm.setOnClickListener(v -> {
-            dialog.dismiss();
-            onConfirm.accept(chosen[0]);
         });
         dialog.show();
     }

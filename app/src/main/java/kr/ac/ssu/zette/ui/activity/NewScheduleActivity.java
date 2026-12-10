@@ -103,6 +103,8 @@ public class NewScheduleActivity extends AppCompatActivity {
     protected Place selectedPlace;
 
     private int appliedBuffer;           // 저장할 도착 여유 (분)
+    // 경로 기준 저장값. 화면에서 고르지 않으므로 새 일정은 최소 시간, 수정·공유는 받은 값을 유지
+    private Schedule.RouteType routeType = Schedule.RouteType.MinTime;
     @Nullable
     private Integer customBuffer;        // [직접 정하기]로 정한 값. 칩에 "N분"으로 남는다
 
@@ -159,7 +161,7 @@ public class NewScheduleActivity extends AppCompatActivity {
             renderSelectedPlace();
             loadEstimatedRoute();
         }
-        if (routeType != null) binding.chipGroupRouteType.check(routeChipId(routeType));
+        if (routeType != null) this.routeType = routeType;
         renderBuffer(arrivalBuffer);
     }
 
@@ -409,12 +411,6 @@ public class NewScheduleActivity extends AppCompatActivity {
         binding.chipBuffer10.setText(getString(R.string.new_schedule_buffer_minutes, 10));
 
         // 없음/5/10 칩을 고르면 그 값이 적용값. [직접 정하기]는 다이얼로그에서 적용해야 바뀐다 (Figma 15-2·15-3)
-        binding.chipGroupRouteType.setOnCheckedStateChangeListener((group, ids) -> {
-            RouteResult route = lastRoute;
-            if (route == null) return;
-            estimatedMinutes = minutesFor(route);
-            setEstimatedRoute(estimatedMinutes);
-        });
         binding.chipGroupArrivalBuffer.setOnCheckedStateChangeListener((group, ids) -> {
             int checked = group.getCheckedChipId();
             if (checked == R.id.chip_buffer_none) appliedBuffer = 0;
@@ -426,7 +422,6 @@ public class NewScheduleActivity extends AppCompatActivity {
         binding.chipBufferCustom.setOnCloseIconClickListener(v -> openCustomBuffer());
 
         Settings settings = SettingsStore.getInstance(this).get();
-        binding.chipGroupRouteType.check(routeChipId(settings.defaultRouteType));
         renderBuffer(settings.defaultArrivalBufferMinutes);
     }
 
@@ -452,24 +447,10 @@ public class NewScheduleActivity extends AppCompatActivity {
         binding.chipGroupArrivalBuffer.check(bufferChipId(minutes));
     }
 
+    // 경로 설정은 화면에서 뺐다. 실시간 추적은 가장 늦게 출발해도 되는 경로를 고르고, 저장값은 기존 일정 것을 그대로 둔다
     @NonNull
     public Schedule.RouteType getSelectedRouteType() {
-        int checkedId = binding.chipGroupRouteType.getCheckedChipId();
-        if (checkedId == R.id.chip_route_min_walk) return Schedule.RouteType.MinWalk;
-        if (checkedId == R.id.chip_route_min_transfer) return Schedule.RouteType.MinTransfer;
-        return Schedule.RouteType.MinTime;
-    }
-
-    private static int routeChipId(@NonNull Schedule.RouteType routeType) {
-        switch (routeType) {
-            case MinWalk:
-                return R.id.chip_route_min_walk;
-            case MinTransfer:
-                return R.id.chip_route_min_transfer;
-            case MinTime:
-            default:
-                return R.id.chip_route_min_time;
-        }
+        return routeType;
     }
 
     private static int bufferChipId(int minutes) {
@@ -622,13 +603,9 @@ public class NewScheduleActivity extends AppCompatActivity {
                 });
     }
 
-    // 서비스와 같은 기준: 경로 설정으로 고른 경로 + 정류장 대기 여유
+    // 서비스와 같은 기준: 카카오 기본 경로 + 정류장 대기 여유
     private int minutesFor(@NonNull RouteResult result) {
-        java.util.List<RouteResult> all = new java.util.ArrayList<>();
-        all.add(result);
-        all.addAll(result.getAlternatives());
-        RouteResult chosen = kr.ac.ssu.zette.module.CheckerThread.RouteResult.preferred(all, getSelectedRouteType());
-        return (int) ((kr.ac.ssu.zette.module.CheckerThread.estimateTravelMillis(chosen) + 59_999L) / 60_000L);
+        return (int) ((kr.ac.ssu.zette.module.CheckerThread.estimateTravelMillis(result) + 59_999L) / 60_000L);
     }
 
     public void setEstimatedRoute(@Nullable Integer travelMinutes) {

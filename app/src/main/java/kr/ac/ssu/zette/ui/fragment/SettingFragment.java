@@ -11,7 +11,6 @@ import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.StringRes;
 import androidx.fragment.app.Fragment;
 
 import com.google.android.material.materialswitch.MaterialSwitch;
@@ -24,7 +23,6 @@ import kr.ac.ssu.zette.data.local.ZetteDatabase;
 import kr.ac.ssu.zette.module.DepartureAlarm;
 import kr.ac.ssu.zette.module.MyService;
 import kr.ac.ssu.zette.databinding.FragmentSettingBinding;
-import kr.ac.ssu.zette.dto.Schedule;
 import kr.ac.ssu.zette.ui.BufferDialogs;
 import kr.ac.ssu.zette.ui.DeleteConfirmDialog;
 import kr.ac.ssu.zette.ui.activity.PermissionStatusActivity;
@@ -59,8 +57,6 @@ public class SettingFragment extends Fragment {
 
         settingsStore.observe().observe(getViewLifecycleOwner(), this::render);
 
-        binding.gotoRoute.setOnClickListener(v -> BufferDialogs.showRouteType(requireContext(),
-                settingsStore.defaultRoutePreference(), settingsStore::setDefaultRoutePreference));
         binding.gotoBuffer.setOnClickListener(v -> BufferDialogs.showDefault(requireContext(),
                 settingsStore.defaultArrivalBufferMinutes(), settingsStore::setDefaultArrivalBufferMinutes));
         binding.gotoPermission.setOnClickListener(v ->
@@ -102,7 +98,6 @@ public class SettingFragment extends Fragment {
         syncChecked(binding.switchScreen, settings.screenAlertEnabled);
         syncChecked(binding.switchVoice, settings.voiceEnabled);
 
-        binding.tvRouteTypeValue.setText(routeTypeLabel(settings.defaultRouteType));
         binding.tvArrivalBufferValue.setText(settings.defaultArrivalBufferMinutes > 0
                 ? getString(R.string.setting_arrival_buffer_value, settings.defaultArrivalBufferMinutes)
                 : getString(R.string.setting_arrival_buffer_none));
@@ -113,19 +108,6 @@ public class SettingFragment extends Fragment {
     private static void syncChecked(@NonNull MaterialSwitch view, boolean checked) {
         if (view.isChecked() != checked) {
             view.setChecked(checked);
-        }
-    }
-
-    @StringRes
-    private static int routeTypeLabel(@NonNull Schedule.RouteType routeType) {
-        switch (routeType) {
-            case MinWalk:
-                return R.string.setting_route_type_min_walk;
-            case MinTransfer:
-                return R.string.setting_route_type_min_transfer;
-            case MinTime:
-            default:
-                return R.string.setting_route_type_min_time;
         }
     }
 

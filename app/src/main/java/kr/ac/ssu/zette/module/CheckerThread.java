@@ -106,41 +106,6 @@ public final class CheckerThread implements Runnable, AutoCloseable {
             return new RouteResult(null, totalTimeSec, transit, arrivalTimeMillis,
                     primaryRoute == null ? Collections.emptyList() : primaryRoute.getAlternatives(), primaryRoute);
         }
-
-        // 일정의 경로 설정(최소 시간·도보·환승)에 맞는 경로를 primary 로 둔다
-        RouteResult prefer(Schedule.RouteType type) {
-            if (primaryRoute == null || alternatives.isEmpty()) return this;
-            List<kr.ac.ssu.zette.route.RouteResult> all = new ArrayList<>();
-            all.add(primaryRoute);
-            all.addAll(alternatives);
-            kr.ac.ssu.zette.route.RouteResult best = preferred(all, type);
-            if (best == primaryRoute) return this;
-            List<kr.ac.ssu.zette.route.RouteResult> rest = new ArrayList<>(all);
-            rest.remove(best);
-            Long arrival = best.arrivalTimeMillis != null ? best.arrivalTimeMillis : arrivalTimeMillis == null ? null
-                    : arrivalTimeMillis + (best.totalTimeSec - primaryRoute.totalTimeSec) * 1000L;
-            return new RouteResult(null, best.totalTimeSec, KakaoTransitRouteSource.transitOf(best), arrival, rest, best);
-        }
-
-        // 설정 기준으로 가장 좋은 경로. 같으면 빠른 경로
-        public static kr.ac.ssu.zette.route.RouteResult preferred(List<kr.ac.ssu.zette.route.RouteResult> routes, Schedule.RouteType type) {
-            java.util.Comparator<kr.ac.ssu.zette.route.RouteResult> byTime = java.util.Comparator.comparingInt(r -> r.totalTimeSec);
-            java.util.Comparator<kr.ac.ssu.zette.route.RouteResult> order = type == Schedule.RouteType.MinWalk
-                    ? java.util.Comparator.<kr.ac.ssu.zette.route.RouteResult>comparingLong(RouteResult::walkSec).thenComparing(byTime)
-                    : type == Schedule.RouteType.MinTransfer
-                    ? java.util.Comparator.<kr.ac.ssu.zette.route.RouteResult>comparingInt(r -> r.transfers).thenComparing(byTime)
-                    : byTime;
-            return Collections.min(routes, order);
-        }
-
-        // 걷는 시간 = 전체 시간 - 탈것 시간
-        static long walkSec(kr.ac.ssu.zette.route.RouteResult route) {
-            long walk = route.totalTimeSec;
-            for (kr.ac.ssu.zette.route.RouteResult.Segment s : route.getSegments()) {
-                if (!"WALKING".equals(s.type)) walk -= s.durationSec;
-            }
-            return walk;
-        }
     }
 
     public static final class Plan {
@@ -256,8 +221,7 @@ public final class CheckerThread implements Runnable, AutoCloseable {
                 Log.d(ROUTE_LOG, "checker: 경로 요청 (" + origin.getLatitude() + ", " + origin.getLongitude()
                         + ") → \"" + event.destination + "\" (" + event.destLat + ", " + event.destLng + ")");
                 RouteResult result = routes.find(origin.getLongitude(), origin.getLatitude(),
-                        event.destLng, event.destLat, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS)
-                        .prefer(event.routeType);
+                        event.destLng, event.destLat, now, event.start).get(ROUTE_TIMEOUT, TimeUnit.MILLISECONDS);
                 long resolvedAt = System.currentTimeMillis();
                 Log.d(ROUTE_LOG, "checker: 경로 응답 " + (resolvedAt - now) + "ms, 이동 " + result.totalTimeSec / 60 + "분");
                 if (!Thread.currentThread().isInterrupted() && resolvedAt < event.start) {

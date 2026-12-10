@@ -59,10 +59,6 @@
     <string name="setting_voice">음성 알림</string>
     <string name="setting_voice_desc">출발·탑승·하차를 음성으로 알려요</string>
     <string name="setting_schedule_default_title">일정 기본값</string>
-    <string name="setting_route_type">경로 기준</string>
-    <string name="setting_route_type_min_time">최소 시간</string>
-    <string name="setting_route_type_min_walk">최소 도보</string>
-    <string name="setting_route_type_min_transfer">최소 환승</string>
     <string name="setting_arrival_buffer">도착 여유</string>
     <string name="setting_arrival_buffer_value">%1$d분 일찍 도착</string>
     <string name="setting_arrival_buffer_none">여유 없음</string>
@@ -97,10 +93,6 @@
     <string name="new_schedule_nonsupport_heading">이 지역은 실시간 버스 도착 정보를\n지원하지 않아요.</string>
     <string name="new_schedule_nonsupport_body">예상 이동 시간 기준으로 출발 알림을 보내드려요.</string>
     <string name="new_schedule_route_section">경로 설정</string>
-    <string name="new_schedule_route_type">경로 기준</string>
-    <string name="new_schedule_route_min_time">최소 시간</string>
-    <string name="new_schedule_route_min_walk">최소 도보</string>
-    <string name="new_schedule_route_min_transfer">최소 환승</string>
     <string name="new_schedule_arrival_buffer">도착 여유</string>
     <string name="new_schedule_buffer_none">없음</string>
     <string name="new_schedule_buffer_minutes">%1$d분</string>
@@ -135,7 +127,7 @@
     <string name="new_routine_repeat_day_helper">1일 ~ 31일 중 선택</string>
     <string name="new_routine_time_section">도착 시각</string>
     <string name="new_routine_time_helper">이 시각까지 도착하도록 알려요</string>
-    <string name="new_routine_default_note">설정의 기본값(%1$s · %2$s)을 따르고 있어요. 이 루틴만 다르게 고를 수 있어요.</string>
+    <string name="new_routine_default_note">설정의 기본값(%1$s)을 따르고 있어요. 이 루틴만 다르게 고를 수 있어요.</string>
     <string name="new_routine_save">루틴 저장</string>
 
     <string name="permission_title">권한 상태</string>
@@ -214,8 +206,7 @@
     <string name="detail_day_today">오늘(%1$s)</string>
     <string name="detail_day_tomorrow">내일(%1$s)</string>
     <string name="detail_place_label">도착 장소</string>
-    <string name="detail_route_label">경로 설정</string>
-    <string name="detail_route_value">%1$s · %2$s</string>
+    <string name="detail_route_label">도착 여유</string>
     <string name="detail_open_kakao_map">카카오맵에서 경로 보기</string>
     <string name="map_missing_title">카카오맵을 열 수 없어요</string>
     <string name="map_missing_body">카카오맵 앱이 설치되어 있지 않아요. 모바일 웹으로 길찾기를 열거나 앱을 설치할 수 있어요.</string>

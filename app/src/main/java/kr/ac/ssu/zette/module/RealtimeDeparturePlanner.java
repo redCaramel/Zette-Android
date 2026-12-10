@@ -46,61 +46,103 @@ final class RealtimeDeparturePlanner {
         this.api = api;
     }
 
-    // preferredRoute: 이전에 고른 경로 signature. 아직 탈 수 있으면 그 경로를 유지한다.
+    // 대안 경로까지 모두 실시간으로 보고 가장 늦게 출발해도 되는 경로를 고른다 (같으면 일찍 도착하는 쪽).
+    // 제시간 경로가 없으면 지금 탈 수 있는 차 중 가장 일찍 도착하는 경로로 안내한다.
+    // fixedRoute: 알림 때 안내한 경로 signature. 후보에 있으면 그 경로만 본다 (안내한 정류장을 바꾸지 않게)
     Selection select(CheckerThread.Event event, CheckerThread.RouteResult result,
-            long deadline, String preferredRoute) throws InterruptedException {
-        // 경로 설정으로 고른 primary 를 따른다. 추적 중 이미 고정한 경로가 후보에 있으면 그 경로를 유지한다
-        RouteResult route = result.primaryRoute;
-        for (RouteResult alt : result.alternatives) {
-            if (!signature(route).equals(preferredRoute) && signature(alt).equals(preferredRoute)) route = alt;
+            long deadline, String fixedRoute) throws InterruptedException {
+        List<RouteResult> routes = new ArrayList<>();
+        routes.add(result.primaryRoute);
+        routes.addAll(result.alternatives);
+        if (fixedRoute != null) {
+            for (RouteResult route : routes) {
+                if (signature(route).equals(fixedRoute)) {
+                    routes = Collections.singletonList(route);
+                    break;
+                }
+            }
         }
+        // 같은 정류장·역은 경로가 달라도 한 번만 조회한다 (stops·stations 캐시)
         Map<String, CompletableFuture<List<RealtimeTransitApi.BusStop>>> stops = new HashMap<>();
         Map<String, CompletableFuture<List<RealtimeTransitApi.Arrival>>> stations = new HashMap<>();
-        List<RouteResult.Segment> segments = route.getSegments();
-        List<CompletableFuture<List<RealtimeTransitApi.Arrival>>> queries = new ArrayList<>();
-        for (RouteResult.Segment segment : segments) queries.add(arrivals(segment, stops, stations));
+        List<List<CompletableFuture<List<RealtimeTransitApi.Arrival>>>> queries = new ArrayList<>();
+        List<CompletableFuture<?>> all = new ArrayList<>();
+        for (RouteResult route : routes) {
+            List<CompletableFuture<List<RealtimeTransitApi.Arrival>>> perRoute = new ArrayList<>();
+            for (RouteResult.Segment segment : route.getSegments()) perRoute.add(arrivals(segment, stops, stations));
+            queries.add(perRoute);
+            all.addAll(perRoute);
+        }
 
         try {
-            CompletableFuture.allOf(queries.toArray(new CompletableFuture<?>[0]))
+            CompletableFuture.allOf(all.toArray(new CompletableFuture<?>[0]))
                     .get(Math.max(0L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
         } catch (ExecutionException | TimeoutException ignored) {
             // 대기 시간이 끝나면 이미 성공한 구간의 응답으로 계산한다.
         }
 
         long now = System.currentTimeMillis();
-        List<List<RealtimeTransitApi.Arrival>> rows = new ArrayList<>(segments.size());
+        long arriveBy = event.start - event.bufferMillis;
+        CheckerThread.Plan onTime = null;
+        boolean onTimeBoardNow = false;
+        CheckerThread.Plan fastest = null;    // 늦었을 때 후보
         StringBuilder counts = new StringBuilder();
-        for (int i = 0; i < segments.size(); i++) {
-            rows.add(queries.get(i).getNow(Collections.emptyList()));
-            if (!"WALKING".equals(segments.get(i).type)) {
-                counts.append(segments.get(i).lineNames).append('=').append(rows.get(i).size()).append(' ');
+        for (int r = 0; r < routes.size(); r++) {
+            RouteResult route = routes.get(r);
+            List<RouteResult.Segment> segments = route.getSegments();
+            List<List<RealtimeTransitApi.Arrival>> rows = new ArrayList<>(segments.size());
+            for (int i = 0; i < segments.size(); i++) {
+                rows.add(queries.get(r).get(i).getNow(Collections.emptyList()));
+                if (!"WALKING".equals(segments.get(i).type)) {
+                    counts.append(segments.get(i).lineNames).append('=').append(rows.get(i).size()).append(' ');
+                }
             }
-        }
-        List<EventItinerary.Ride> rides = new ArrayList<>();
-        boolean[] boardNow = {false};
-        FirstStop firstStop = new FirstStop();
-        Long departure = latestDeparture(route, rows, now, event.start - event.bufferMillis, rides, boardNow, firstStop);
-        boolean late = false;
-        if (departure != null && departure == Long.MIN_VALUE) {
-            // 출발 마감이 지났으면 지금 걸어가 탈 수 있는 가장 빠른 차로 안내하고,
-            // 그 차로 약속 시각(여유 시간 제외)까지 못 가는 경우에만 지각으로 본다
+            counts.append("| ");
+            List<EventItinerary.Ride> rides = new ArrayList<>();
+            boolean[] boardNow = {false};
+            FirstStop firstStop = new FirstStop();
+            Long departure = latestDeparture(route, rows, now, arriveBy, rides, boardNow, firstStop);
+            if (departure == null) continue;
+            if (departure != Long.MIN_VALUE) {
+                CheckerThread.Plan plan = plan(event, result, route, departure, rides, firstStop);
+                if (onTime == null || betterOnTime(plan.departAtMillis, plan.itinerary.arrivalAt,
+                        onTime.departAtMillis, onTime.itinerary.arrivalAt)) {
+                    onTime = plan;
+                    onTimeBoardNow = boardNow[0];
+                }
+                continue;
+            }
+            // 출발 마감이 지났으면 지금 걸어가 탈 수 있는 가장 빠른 차
             rides.clear();
             firstStop = new FirstStop();
             EventItinerary.Ride ride = nextRide(route, rows, now, firstStop);
-            departure = ride == null ? null : Math.max(now, ride.boardAt - firstStop.walkMillis - STOP_SLACK);
-            if (ride != null) {
-                rides.add(ride);
-                late = arrivalAt(route, rides) > event.start;
-            }
-            boardNow[0] = true;
+            if (ride == null) continue;
+            rides.add(ride);
+            CheckerThread.Plan plan = plan(event, result, route,
+                    Math.max(now, ride.boardAt - firstStop.walkMillis - STOP_SLACK), rides, firstStop);
+            if (fastest == null || plan.itinerary.arrivalAt < fastest.itinerary.arrivalAt) fastest = plan;
         }
-        android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: " + counts + "→ " + (departure == null ? "탈 차 정보 없음"
-                : (late ? "지각, 가장 빠른 차 " : "출발 ") + CheckerThread.toLocal(departure)));
-        if (departure == null) return new Selection(null, late, false);
+        CheckerThread.Plan chosen = onTime != null ? onTime : fastest;
+        // 그 차로도 약속 시각(여유 시간 제외)까지 못 가는 경우에만 지각으로 본다
+        boolean late = onTime == null && fastest != null && fastest.itinerary.arrivalAt > event.start;
+        android.util.Log.d(CheckerThread.ROUTE_LOG, "realtime: 경로 " + routes.size() + "개 " + counts + "→ "
+                + (chosen == null ? "탈 차 정보 없음" : (onTime == null ? (late ? "지각, " : "") + "가장 빠른 차 " : "출발 ")
+                + CheckerThread.toLocal(chosen.departAtMillis) + " (" + signature(chosen.itinerary.route) + ")"));
+        if (chosen == null) return new Selection(null, false, false);
+        return new Selection(chosen, late, onTime == null || onTimeBoardNow);
+    }
+
+    // 제시간 후보끼리: 늦게 출발해도 되는 쪽, 같으면 일찍 도착하는 쪽
+    static boolean betterOnTime(long departAt, long arriveAt, long bestDepartAt, long bestArriveAt) {
+        return departAt > bestDepartAt || departAt == bestDepartAt && arriveAt < bestArriveAt;
+    }
+
+    private static CheckerThread.Plan plan(CheckerThread.Event event, CheckerThread.RouteResult result,
+            RouteResult route, long departure, List<EventItinerary.Ride> rides, FirstStop firstStop) {
         EventItinerary itinerary = new EventItinerary(route, arrivalAt(route, rides), rides,
                 firstStop.arrivals, firstStop.walkMillis);
-        return new Selection(new CheckerThread.Plan(event.id, event.title, event.start, departure, true, null,
-                result.alternatives, itinerary), late, boardNow[0]);
+        return new CheckerThread.Plan(event.id, event.title, event.start, departure, true, null,
+                result.alternatives, itinerary);
     }
 
     // 늦었을 때: 첫 정류장까지 걸어가 탈 수 있는 가장 빠른 차 (null 이면 도착 정보 없음)

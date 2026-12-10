@@ -7,7 +7,6 @@ import android.os.Bundle;
 import androidx.activity.EdgeToEdge;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -93,8 +92,7 @@ public class ScheduleDetailActivity extends AppCompatActivity {
         binding.tvPlace.setText(s.place != null ? s.place.name : null);
         binding.btnOpenMap.setEnabled(KakaoMap.canRoute(s.place));
         binding.btnOpenMap.setOnClickListener(v -> KakaoMap.openRoute(this, s.place));
-        binding.tvRoute.setText(getString(R.string.detail_route_value,
-                getString(routeTypeLabel(s.routeType)), formatBuffer(s.arrivalBuffer)));
+        binding.tvRoute.setText(formatBuffer(s.arrivalBuffer));
     }
 
     @NonNull
@@ -113,10 +111,4 @@ public class ScheduleDetailActivity extends AppCompatActivity {
                 : getString(R.string.setting_arrival_buffer_none);
     }
 
-    @StringRes
-    private static int routeTypeLabel(@Nullable Schedule.RouteType type) {
-        if (type == Schedule.RouteType.MinWalk) return R.string.setting_route_type_min_walk;
-        if (type == Schedule.RouteType.MinTransfer) return R.string.setting_route_type_min_transfer;
-        return R.string.setting_route_type_min_time;
-    }
 }
