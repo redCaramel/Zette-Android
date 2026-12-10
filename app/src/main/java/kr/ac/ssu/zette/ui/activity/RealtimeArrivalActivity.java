@@ -45,7 +45,8 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
 
     private static final String EXTRA_KEY = "schedule_key";
     static final long REALTIME_WINDOW_MINUTES = 35;   // 출발 몇 분 전부터 실시간 도착을 보여줄지 (서비스가 깨어나는 시점)
-    private static final long LIVE_TIMEOUT_MS = 30_000;   // 이 안에 실시간 결과가 안 오면 오류 화면
+    private static final long LIVE_TIMEOUT_MS = 30_000;   // 보이는 값이 있을 때: 이 안에 새 결과가 안 오면 "몇 시 기준" 배너
+    private static final long LOADING_TIMEOUT_MS = 5_000; // 불러오는 중 화면만 이만큼 이어지면 07-T (연결이 없으면 07-E)
     private static final long STALE_MS = 120_000;         // 이보다 오래된 결과면 "몇 시 기준" 배너
 
     private static final DateTimeFormatter TIME_FORMAT =
@@ -99,11 +100,13 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
         binding.arrivalSkeleton.layoutSkeletonChips.setVisibility(View.GONE);
         binding.layoutArrivalLoading.tvLoading.setText(R.string.realtime_loading);
         binding.btnOfflineRetry.setOnClickListener(v -> loadArrivals());
+        binding.btnTimeoutRetry.setOnClickListener(v -> loadArrivals());
         binding.networkBanner.btnRetry.setOnClickListener(v -> loadArrivals());
         // 연결되면 배너·오류 화면은 스스로 다시 불러온다 (07-1 은 저장된 값만 써서 네트워크와 무관)
         Network.get(this).observe(this, online -> {
             boolean showingError = binding.networkBanner.getRoot().getVisibility() == View.VISIBLE
-                    || binding.layoutOffline.getVisibility() == View.VISIBLE;
+                    || binding.layoutOffline.getVisibility() == View.VISIBLE
+                    || binding.layoutTimeout.getVisibility() == View.VISIBLE;
             if (online && showingError && mode == Mode.REALTIME) loadArrivals();
         });
 
@@ -188,6 +191,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
             binding.layoutLoading.setVisibility(View.GONE);
             binding.layoutContent.setVisibility(View.GONE);
             binding.layoutOffline.setVisibility(View.GONE);
+            binding.layoutTimeout.setVisibility(View.GONE);
             binding.networkBanner.getRoot().setVisibility(View.GONE);
             binding.scrollContent.setVisibility(View.VISIBLE);
             hasContent = false;   // 다시 07 로 오면 스켈레톤부터
@@ -224,6 +228,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
         Loading.stopPulse(binding.layoutLoading);
         binding.networkBanner.getRoot().setVisibility(View.GONE);
         binding.layoutOffline.setVisibility(View.GONE);
+        binding.layoutTimeout.setVisibility(View.GONE);
         binding.scrollContent.setVisibility(View.VISIBLE);
         binding.layoutLoading.setVisibility(View.GONE);
         binding.layoutContent.setVisibility(View.VISIBLE);
@@ -236,6 +241,7 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
         handler.removeCallbacks(liveTimeout);
         if (!hasContent) {
             binding.layoutOffline.setVisibility(View.GONE);
+            binding.layoutTimeout.setVisibility(View.GONE);
             binding.scrollContent.setVisibility(View.VISIBLE);
             binding.layoutLoading.setVisibility(View.VISIBLE);
             Loading.pulse(binding.layoutLoading);
@@ -244,13 +250,14 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
         if (s == null || s.target == null || isStale(s)) {
             // 서비스가 아직 안 돌고 있으면 깨운다 (화면이 보이는 중이라 시작할 수 있다)
             MyService.start(this);
-            handler.postDelayed(liveTimeout, LIVE_TIMEOUT_MS);
+            handler.postDelayed(liveTimeout, hasContent ? LIVE_TIMEOUT_MS : LOADING_TIMEOUT_MS);
         }
         renderLive();
     }
 
-    // 시간 안에 결과가 없으면: 보여주던 값이 있으면 배너, 없으면 오류 화면
-    // shortcut: 원인(네트워크·위치 권한·GPS)을 구분하지 않고 같은 오류 화면을 쓴다
+    // 시간 안에 결과가 없으면: 보여주던 값이 있으면 배너, 없으면 연결 없음(07-E)·시간 초과(07-T) 화면
+    // 나중에라도 결과가 오면 renderLive 가 이 화면을 걷고 도착 정보를 보여준다
+    // shortcut: 위치 권한·GPS 실패도 07-T 로 보인다, 원인별 안내가 필요하면 서비스가 실패 이유를 올리게 한다
     private final Runnable liveTimeout = () -> {
         if (binding == null || mode != Mode.REALTIME) return;
         if (hasContent) {
@@ -258,7 +265,9 @@ public class RealtimeArrivalActivity extends AppCompatActivity {
         } else {
             Loading.stopPulse(binding.layoutLoading);
             binding.scrollContent.setVisibility(View.GONE);
-            binding.layoutOffline.setVisibility(View.VISIBLE);
+            boolean online = Network.get(this).isOnline();
+            binding.layoutOffline.setVisibility(online ? View.GONE : View.VISIBLE);
+            binding.layoutTimeout.setVisibility(online ? View.VISIBLE : View.GONE);
         }
     };
 
