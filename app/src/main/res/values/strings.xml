@@ -3,6 +3,7 @@
     <string name="logo_wordmark">제때</string>
 
     <string name="home_until_departure">출발까지</string>
+    <string name="home_upcoming_schedule">다가오는 일정</string>
     <string name="home_remaining">남았어요</string>
     <string name="home_hero_title">%1$s에\n%2$s%3$s 있어요!</string>
     <string name="home_left_hours_minutes">%1$d시간 %2$d분</string>

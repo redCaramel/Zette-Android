@@ -236,9 +236,9 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
+                    android:text="@string/home_upcoming_schedule"
                     android:textAppearance="@style/TextAppearance.Zette.H2"
-                    android:textColor="@color/text_primary"
-                    tools:text="오늘의 일정 · 10월 8일 (목)" />
+                    android:textColor="@color/text_primary" />
 
                 <TextView
                     android:id="@+id/tv_schedule_count"

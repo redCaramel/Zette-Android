@@ -100,6 +100,21 @@ public final class ScheduleRepository {
         return cached;
     }
 
+    // from~to 전체 (activated true/false 모두), 날짜·시간순 (위젯 등 화면 밖 동기 조회)
+    @WorkerThread
+    @NonNull
+    public List<Schedule> getSchedulesBetween(@NonNull LocalDate from, @NonNull LocalDate to) {
+        List<Schedule> all = new ArrayList<>();
+        for (List<Schedule> day : core.expand(from, to).values()) all.addAll(day);
+        return all;
+    }
+
+    @MainThread
+    @NonNull
+    public LiveData<List<Schedule>> observeSchedulesBetween(@NonNull LocalDate from, @NonNull LocalDate to) {
+        return observeComputed(() -> getSchedulesBetween(from, to), null);
+    }
+
     // 그날 activated == true 만, 시간순
     @MainThread
     @NonNull

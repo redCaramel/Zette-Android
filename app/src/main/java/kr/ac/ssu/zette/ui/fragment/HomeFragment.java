@@ -31,6 +31,7 @@ import kr.ac.ssu.zette.databinding.FragmentHomeBinding;
 import kr.ac.ssu.zette.dto.Schedule;
 import kr.ac.ssu.zette.dto.ScheduleKey;
 import kr.ac.ssu.zette.dto.ScheduleStatus;
+import kr.ac.ssu.zette.module.CheckerThread;
 import kr.ac.ssu.zette.module.LiveDeparture;
 import kr.ac.ssu.zette.module.MyService;
 import kr.ac.ssu.zette.ui.Loading;
@@ -68,6 +69,8 @@ public class HomeFragment extends Fragment {
 
     private static final DateTimeFormatter HERO_TIME_FORMAT =
             DateTimeFormatter.ofPattern("a h시 mm분", Locale.KOREAN);
+    private static final DateTimeFormatter HERO_DATE_FORMAT =
+            DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN);
     private static final DateTimeFormatter TIME_FORMAT =
             DateTimeFormatter.ofPattern("a h:mm", Locale.KOREAN);
 
@@ -164,7 +167,8 @@ public class HomeFragment extends Fragment {
             todaySchedules.removeObservers(getViewLifecycleOwner());
         }
         observedDate = date;
-        todaySchedules = repository.observeSchedulesOn(date);
+        // 출발 추적 서비스가 확인하는 범위(오늘~LOOKAHEAD_DAYS일 뒤)의 일정을 모두 보여준다
+        todaySchedules = repository.observeSchedulesBetween(date, date.plusDays(CheckerThread.LOOKAHEAD_DAYS));
         todaySchedules.observe(getViewLifecycleOwner(), list -> firstLoad.finish(() -> render(list)));
     }
 
@@ -226,7 +230,7 @@ public class HomeFragment extends Fragment {
         binding.tvHeroDeparture.setClickable(false);
 
         binding.tvHeroTitle.setText(getString(R.string.home_hero_title,
-                s.arrivalTime.format(HERO_TIME_FORMAT), s.name, subjectParticle(s.name)));
+                heroWhen(requireContext(), s), s.name, subjectParticle(s.name)));
         binding.tvHeroPlace.setText(s.place != null ? s.place.name : null);
 
         // 출발 시각은 일정을 만들 때·출발 추적 서비스가 저장한 계산 결과. 아직 없으면 "계산 중"
@@ -268,6 +272,16 @@ public class HomeFragment extends Fragment {
         binding.tvHeroDeparture.setOnClickListener(tracking ? null
                 : v -> startActivity(new Intent(requireContext(), PermissionStatusActivity.class)));
         binding.tvHeroDeparture.setClickable(!tracking);
+    }
+
+    // Hero·위젯 제목의 시각. 오늘이면 시각만, 다른 날이면 "내일 오후 3시 00분"·"12월 15일 (화) 오후 3시 00분"
+    @NonNull
+    public static String heroWhen(@NonNull Context context, @NonNull Schedule s) {
+        String time = s.arrivalTime.format(HERO_TIME_FORMAT);
+        LocalDate today = LocalDate.now();
+        if (s.date == null || s.date.equals(today)) return time;
+        if (s.date.equals(today.plusDays(1))) return context.getString(R.string.schedule_time_tomorrow, time);
+        return context.getString(R.string.schedule_time_date, s.date.format(HERO_DATE_FORMAT), time);
     }
 
     // Hero 출발 시각 상태가 바뀔 때만 남긴다 (매 분 다시 그려도 반복하지 않게)

@@ -32,7 +32,8 @@ public final class CheckerThread implements Runnable, AutoCloseable {
     private static final String TAG = "CheckerThread";
     // 출발 시각 계산 흐름 로그 (일정 저장 → 알람 → 서비스 → 경로 → 저장 → Hero)
     static final String ROUTE_LOG = "route";
-    private static final int LOOKAHEAD_DAYS = 7;
+    // 오늘부터 며칠 뒤 일정까지 확인하는지. 홈 일정 목록도 같은 범위를 보여준다
+    public static final int LOOKAHEAD_DAYS = 7;
     static final long GPS_TIMEOUT = 10_000L;
     static final long ROUTE_TIMEOUT = 15_000L;
     // 알람으로 깨어난 직후 바로 추적을 시작할 수 있게 깨우는 시각보다 조금 넓게

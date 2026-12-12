@@ -32,6 +32,7 @@ import kr.ac.ssu.zette.dto.ScheduleStatus;
 import kr.ac.ssu.zette.module.LiveDeparture;
 import kr.ac.ssu.zette.ui.activity.MainActivity;
 import kr.ac.ssu.zette.ui.activity.RealtimeArrivalActivity;
+import kr.ac.ssu.zette.module.CheckerThread;
 import kr.ac.ssu.zette.ui.fragment.HomeFragment;
 import kr.ac.ssu.zette.ui.fragment.HomeFragment.HeroState;
 
@@ -40,7 +41,6 @@ public class ZetteWidget extends AppWidgetProvider {
 
     private static final String ACTION_REFRESH = "kr.ac.ssu.zette.widget.REFRESH";
 
-    private static final DateTimeFormatter TITLE_TIME = DateTimeFormatter.ofPattern("a h시 mm분", Locale.KOREAN);
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("a h:mm", Locale.KOREAN);
 
     @Override
@@ -82,9 +82,11 @@ public class ZetteWidget extends AppWidgetProvider {
         if (ids.length == 0) return;
 
         LocalDateTime now = LocalDateTime.now();
-        List<Schedule> today = ZetteData.get(context).schedules.getSchedulesOn(now.toLocalDate());
-        Schedule nearest = HomeFragment.findNearest(today, now);
-        HeroState state = HomeFragment.heroStateOf(today, nearest, now);
+        // 홈과 같은 범위: 출발 추적 서비스가 확인하는 오늘~LOOKAHEAD_DAYS일 뒤
+        List<Schedule> upcoming = ZetteData.get(context).schedules.getSchedulesBetween(
+                now.toLocalDate(), now.toLocalDate().plusDays(CheckerThread.LOOKAHEAD_DAYS));
+        Schedule nearest = HomeFragment.findNearest(upcoming, now);
+        HeroState state = HomeFragment.heroStateOf(upcoming, nearest, now);
 
         manager.updateAppWidget(ids, render(context, state, nearest, now));
         scheduleNext(context, nearest, now);
@@ -126,7 +128,7 @@ public class ZetteWidget extends AppWidgetProvider {
         }
 
         v.setTextViewText(R.id.tv_title, context.getString(R.string.home_hero_title,
-                s.arrivalTime.format(TITLE_TIME), s.name, HomeFragment.subjectParticle(s.name)));
+                HomeFragment.heroWhen(context, s), s.name, HomeFragment.subjectParticle(s.name)));
         v.setTextViewText(R.id.tv_place, place);
         LocalDateTime departure = s.computed != null ? s.computed.expectedDeparture : null;
         // 이동 중이거나 출발 시각이 지났으면 남은 시간 대신 지금 상황 문구만 (Hero 와 같음)
